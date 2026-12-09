@@ -20,6 +20,7 @@ import {
   Menu,
   X,
   ChevronDown,
+  Linkedin,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { InstallAppButton } from './InstallAppButton';
@@ -444,6 +445,15 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <p className="mt-3 text-sm text-neutral-600 leading-relaxed">
               A merit-driven marketplace connecting clients with freelancers evaluated by practical assessments, verified portfolios, and completed delivery.
             </p>
+            <a
+              href="https://www.linkedin.com/in/ayesha-sultan-11aa86440"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="FreelanceHub on LinkedIn"
+              className="mt-4 inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+            >
+              <Linkedin className="w-5 h-5" aria-hidden="true" />
+            </a>
           </div>
           <div>
             <h3 className="text-sm font-semibold text-neutral-900 mb-3">Marketplace</h3>
