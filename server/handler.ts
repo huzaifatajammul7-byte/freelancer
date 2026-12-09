@@ -16,19 +16,15 @@ export default async function handler(
   await db.initPostgresIfConfigured();
   await db.initBlobIfConfigured();
   await db.refreshFromStore();
+  // The app holds the response until queued snapshot writes finish (see flushGate), so the
+  // answer never reaches the browser before the save is in the shared store.
   await new Promise<void>((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      db.flush().finally(resolve);
-    };
-    res.once('finish', done);
-    res.once('close', done);
+    res.once('finish', resolve);
+    res.once('close', resolve);
     try {
       (app as unknown as (req: IncomingMessage, res: ServerResponse) => void)(req, res);
     } catch {
-      done();
+      resolve();
     }
   });
 }

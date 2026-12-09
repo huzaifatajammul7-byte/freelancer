@@ -2,6 +2,7 @@ import express from 'express';
 import { db } from './db/database.ts';
 import { apiLimiter } from './middleware/security.ts';
 import { emailVerificationGate } from './middleware/gates.ts';
+import { attachFlushGate } from './middleware/flushGate.ts';
 import authRoutes from './routes/auth.ts';
 import profileRoutes from './routes/profiles.ts';
 import projectRoutes from './routes/projects.ts';
@@ -44,6 +45,13 @@ export function createApp(): express.Express {
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  // Every response waits for queued snapshot writes, so a serverless instance that is frozen
+  // right after responding cannot lose the change it just accepted.
+  app.use((_req, res, next) => {
+    attachFlushGate(res);
+    next();
+  });
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

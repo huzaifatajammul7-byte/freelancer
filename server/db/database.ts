@@ -622,7 +622,10 @@ class DatabaseManager {
           this.lastSyncedSnapshot = cloneSnapshot(this.data);
           this.writeLocalFile();
         } else {
-          await this.writeSnapshotToBlob(this.data);
+          // A failed or empty read must never seed the store with this instance's cold-start
+          // data: that would delete every user another instance already saved. Commit through
+          // the merge, which keeps whatever is really in the store.
+          await this.commitSnapshotToBlob(cloneSnapshot(this.data));
           this.lastSyncedSnapshot = cloneSnapshot(this.data);
         }
         this.blobConnected = true;
@@ -713,6 +716,7 @@ class DatabaseManager {
       const stored = await this.readSnapshotFromBlob();
       if (stored && snapshotContains(stored, merged)) {
         this.adoptCommittedSnapshot(merged);
+        console.log(`Snapshot committed (users: ${merged.users.length}).`);
         return;
       }
 
