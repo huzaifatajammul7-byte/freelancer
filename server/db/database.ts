@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { get as getBlob, put as putBlob } from '@vercel/blob';
+import { del as delBlob, get as getBlob, put as putBlob } from '@vercel/blob';
 import {
   isPostgresConfigured,
   readPostgresSnapshot,
@@ -37,6 +37,12 @@ export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 // unavailable the app falls back to a private Vercel Blob store that all instances share.
 const BLOB_SNAPSHOT_PATH = 'freelancehub/snapshot.json';
 const BLOB_UPLOAD_PREFIX = 'freelancehub/uploads';
+// Blob storage has no compare-and-swap, so parallel instances used to overwrite each other's
+// snapshot and silently drop the users they had just saved. A short lease on this path
+// serialises the read-merge-write step across instances.
+const BLOB_LOCK_PATH = 'freelancehub/write.lock';
+const BLOB_LOCK_TTL_MS = 10_000;
+const BLOB_LOCK_WAIT_MS = 6_000;
 
 function isBlobConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
@@ -679,7 +685,69 @@ class DatabaseManager {
    * If another instance wrote in between, the ETag no longer matches, so the merge is
    * retried on top of its snapshot instead of overwriting it.
    */
+  /** Creates the lock blob atomically (create-only) and steals it once its lease expired. */
+  private async acquireBlobLock(): Promise<string | null> {
+    const id = crypto.randomUUID();
+    const deadline = Date.now() + BLOB_LOCK_WAIT_MS;
+
+    while (Date.now() < deadline) {
+      try {
+        await putBlob(BLOB_LOCK_PATH, JSON.stringify({ id, expiresAt: Date.now() + BLOB_LOCK_TTL_MS }), {
+          access: 'private',
+          allowOverwrite: false,
+          addRandomSuffix: false,
+          contentType: 'application/json',
+          cacheControlMaxAge: 60,
+        });
+        return id;
+      } catch {
+        // The lease is held. Remove it only when its holder stopped refreshing it.
+        try {
+          const holder = await getBlob(BLOB_LOCK_PATH, { access: 'private', useCache: false });
+          if (holder && holder.statusCode === 200 && holder.stream) {
+            const text = await new Response(holder.stream).text();
+            const lease = JSON.parse(text || '{}') as { expiresAt?: number };
+            if (!lease.expiresAt || lease.expiresAt < Date.now()) {
+              await delBlob(BLOB_LOCK_PATH);
+            }
+          }
+        } catch {
+          // Ignore a lease read failure and try again below.
+        }
+        await delay(60 + Math.random() * 140);
+      }
+    }
+
+    return null;
+  }
+
+  private async releaseBlobLock(id: string): Promise<void> {
+    try {
+      const holder = await getBlob(BLOB_LOCK_PATH, { access: 'private', useCache: false });
+      if (holder && holder.stream) {
+        const text = await new Response(holder.stream).text();
+        const lease = JSON.parse(text || '{}') as { id?: string };
+        if (lease.id === id) await delBlob(BLOB_LOCK_PATH);
+      }
+    } catch {
+      // The lease expires on its own, so a failed release is not fatal.
+    }
+  }
+
   private async commitSnapshotToBlob(local: DatabaseSnapshot): Promise<void> {
+    const lockId = await this.acquireBlobLock();
+    if (!lockId) {
+      console.warn('Blob snapshot lock stayed busy; committing without the lease.');
+    }
+
+    try {
+      await this.commitSnapshotUnlocked(local);
+    } finally {
+      if (lockId) await this.releaseBlobLock(lockId);
+    }
+  }
+
+  private async commitSnapshotUnlocked(local: DatabaseSnapshot): Promise<void> {
     let candidate = local;
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
