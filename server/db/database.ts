@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import { get as getBlob, put as putBlob } from '@vercel/blob';
 import type { DatabaseSnapshot } from '../types.ts';
 import { hashPassword } from '../middleware/security.ts';
 
@@ -25,6 +26,15 @@ function resolveDataDir(): string {
 const DATA_DIR = resolveDataDir();
 const DB_FILE = path.join(DATA_DIR, 'freelancehub.json');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+
+// Serverless hosts give every instance its own /tmp, so when MongoDB credentials are
+// unavailable the app falls back to a private Vercel Blob store that all instances share.
+const BLOB_SNAPSHOT_PATH = 'freelancehub/snapshot.json';
+const BLOB_UPLOAD_PREFIX = 'freelancehub/uploads';
+
+function isBlobConfigured(): boolean {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+}
 
 const snapshotSchema = new mongoose.Schema(
   {
@@ -220,6 +230,9 @@ class DatabaseManager {
   private mongoConnected = false;
   private mongoInitPromise: Promise<void> | null = null;
   private mongoWriteQueue: Promise<void> = Promise.resolve();
+  private blobConnected = false;
+  private blobInitPromise: Promise<void> | null = null;
+  private blobWriteQueue: Promise<void> = Promise.resolve();
 
   constructor() {
     try {
@@ -422,6 +435,84 @@ class DatabaseManager {
     return this.mongoConnected;
   }
 
+  /**
+   * Shares one JSON snapshot through a private Vercel Blob store. Used when MongoDB
+   * credentials are missing or rejected, so signups and admin changes survive reloads
+   * instead of disappearing with the instance that created them.
+   */
+  async initBlobIfConfigured(): Promise<void> {
+    if (this.blobConnected) return;
+    if (this.blobInitPromise) return this.blobInitPromise;
+    if (!isBlobConfigured()) return;
+
+    this.blobInitPromise = (async () => {
+      try {
+        const existing = await this.readSnapshotFromBlob();
+        if (existing) {
+          this.data = existing;
+          this.purgeDemoRecords();
+          this.writeLocalFile();
+        } else {
+          await this.writeSnapshotToBlob(this.data);
+        }
+        this.blobConnected = true;
+        console.log('Connected to the Vercel Blob snapshot store.');
+      } catch (err) {
+        this.blobInitPromise = null;
+        console.error('Vercel Blob init failed, continuing with local persistent store:', err);
+      }
+    })();
+
+    return this.blobInitPromise;
+  }
+
+  private async readSnapshotFromBlob(): Promise<DatabaseSnapshot | null> {
+    const result = await getBlob(BLOB_SNAPSHOT_PATH, {
+      access: 'private',
+      // Always read the committed snapshot, never a CDN-cached earlier copy.
+      useCache: false,
+    });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const text = await new Response(result.stream).text();
+    if (!text.trim()) return null;
+    return this.normalizeSnapshot(JSON.parse(text) as Partial<DatabaseSnapshot>);
+  }
+
+  private async writeSnapshotToBlob(snapshot: DatabaseSnapshot): Promise<void> {
+    await putBlob(BLOB_SNAPSHOT_PATH, JSON.stringify(snapshot), {
+      access: 'private',
+      allowOverwrite: true,
+      addRandomSuffix: false,
+      contentType: 'application/json',
+      cacheControlMaxAge: 60,
+    });
+  }
+
+  async refreshFromBlob(): Promise<void> {
+    if (!this.blobConnected) return;
+    try {
+      const existing = await this.readSnapshotFromBlob();
+      if (existing) {
+        this.data = existing;
+      }
+    } catch (err) {
+      console.error('Vercel Blob snapshot refresh failed, using cached snapshot:', err);
+    }
+  }
+
+  /** Mongo when available, otherwise the shared Blob snapshot, otherwise this instance. */
+  async refreshFromStore(): Promise<void> {
+    if (this.mongoConnected) {
+      await this.refreshFromMongo();
+      return;
+    }
+    await this.refreshFromBlob();
+  }
+
+  isBlobConnected(): boolean {
+    return this.blobConnected;
+  }
+
   get state(): DatabaseSnapshot {
     return this.data;
   }
@@ -442,24 +533,58 @@ class DatabaseManager {
         .catch((err) => {
           console.error('MongoDB snapshot persist failed:', err);
         });
+      return;
+    }
+
+    if (this.blobConnected) {
+      const snapshotClone = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
+      this.blobWriteQueue = this.blobWriteQueue
+        .then(async () => {
+          await this.writeSnapshotToBlob(snapshotClone);
+        })
+        .catch((err) => {
+          console.error('Vercel Blob snapshot persist failed:', err);
+        });
     }
   }
 
   async flush(): Promise<void> {
     await this.mongoWriteQueue;
+    await this.blobWriteQueue;
   }
 
   async saveUploadedFile(storedName: string, mimeType: string, buffer: Buffer): Promise<void> {
-    if (!this.mongoConnected) return;
-    await UploadModel.findByIdAndUpdate(
-      storedName,
-      { $set: { mimeType, data: buffer, createdAt: new Date() } },
-      { upsert: true }
-    ).exec();
+    if (this.mongoConnected) {
+      await UploadModel.findByIdAndUpdate(
+        storedName,
+        { $set: { mimeType, data: buffer, createdAt: new Date() } },
+        { upsert: true }
+      ).exec();
+      return;
+    }
+
+    if (!this.blobConnected) return;
+    await putBlob(`${BLOB_UPLOAD_PREFIX}/${storedName}`, buffer, {
+      access: 'private',
+      allowOverwrite: true,
+      addRandomSuffix: false,
+      contentType: mimeType,
+      cacheControlMaxAge: 60 * 60 * 24 * 30,
+    });
   }
 
   async readUploadedFile(storedName: string): Promise<{ mimeType: string; data: Buffer } | null> {
-    if (!this.mongoConnected) return null;
+    if (!this.mongoConnected) {
+      if (!this.blobConnected) return null;
+      const blob = await getBlob(`${BLOB_UPLOAD_PREFIX}/${storedName}`, { access: 'private' });
+      if (!blob || blob.statusCode !== 200 || !blob.stream) return null;
+      const bytes = Buffer.from(await new Response(blob.stream).arrayBuffer());
+      return {
+        mimeType: blob.blob.contentType || 'application/octet-stream',
+        data: bytes,
+      };
+    }
+
     const doc = await UploadModel.findById(storedName).lean<{
       mimeType?: string;
       data?: Buffer | { buffer?: ArrayBuffer | Uint8Array };

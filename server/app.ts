@@ -63,7 +63,11 @@ export function createApp(): express.Express {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      database: db.isMongoConnected() ? 'mongodb' : 'local-persistent',
+      database: db.isMongoConnected()
+        ? 'mongodb'
+        : db.isBlobConnected()
+          ? 'vercel-blob'
+          : 'local-persistent',
       timestamp: new Date().toISOString(),
     });
   });

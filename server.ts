@@ -33,6 +33,7 @@ function openLocalBrowser(url: string): void {
 
 async function startServer() {
   await db.initMongoIfConfigured();
+  await db.initBlobIfConfigured();
 
   const app = createApp();
   const PORT = Number(process.env.PORT) || 3000;
