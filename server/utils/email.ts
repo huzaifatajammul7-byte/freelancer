@@ -10,15 +10,19 @@ export type EmailDeliveryResult = {
   reason?: 'not_configured' | 'provider_error' | 'network_error';
 };
 
-type EmailProvider = 'brevo' | 'resend';
+type EmailProvider = 'brevo-smtp' | 'brevo' | 'resend';
 
 /**
- * Brevo is used when its key is set because it can send from a single verified email
- * address, so no domain is needed. Resend stays as the fallback.
+ * Brevo is used when its credentials are set because it can send from a single verified
+ * email address, so no domain is needed. The SMTP route uses the SMTP login and key from
+ * Brevo's SMTP & API page; the HTTP route uses an xkeysib API key. Resend stays as fallback.
  */
 function activeProvider(): EmailProvider | null {
   const from = process.env.EMAIL_FROM?.trim();
   if (!from) return null;
+  if (process.env.BREVO_SMTP_KEY?.trim() && process.env.BREVO_SMTP_USER?.trim()) {
+    return 'brevo-smtp';
+  }
   if (process.env.BREVO_API_KEY?.trim()) return 'brevo';
   if (process.env.RESEND_API_KEY?.trim()) return 'resend';
   return null;
@@ -54,6 +58,28 @@ async function sendEmail(input: {
   if (!provider || !from) return { sent: false, reason: 'not_configured' };
 
   try {
+    if (provider === 'brevo-smtp') {
+      const { default: nodemailer } = await import('nodemailer');
+      const sender = splitAddress(from);
+      const transport = nodemailer.createTransport({
+        host: process.env.BREVO_SMTP_HOST?.trim() || 'smtp-relay.brevo.com',
+        port: Number(process.env.BREVO_SMTP_PORT) || 587,
+        secure: false,
+        auth: {
+          user: process.env.BREVO_SMTP_USER?.trim() ?? '',
+          pass: process.env.BREVO_SMTP_KEY?.trim() ?? '',
+        },
+      });
+      await transport.sendMail({
+        from: `${sender.name} <${sender.email}>`,
+        to: input.to,
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+      });
+      return { sent: true };
+    }
+
     const response =
       provider === 'brevo'
         ? await fetch('https://api.brevo.com/v3/smtp/email', {
