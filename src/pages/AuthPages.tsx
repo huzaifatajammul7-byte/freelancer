@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { PublicLayout } from '../components/Layout';
 import { FormField, inputClassName, selectClassName } from '../components/FormField';
+import { PasswordInput } from '../components/PasswordInput';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { entryPath } from '../lib/onboarding';
@@ -147,13 +148,11 @@ export function LoginPage() {
             </FormField>
 
             <FormField label="Password" htmlFor="login-password" required>
-              <input
+              <PasswordInput
                 id="login-password"
-                type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
-                className={inputClassName}
                 autoComplete="current-password"
               />
             </FormField>
@@ -212,23 +211,21 @@ export function LoginPage() {
                   />
                 </FormField>
                 <FormField label="New Password" htmlFor="reset-new-password" required hint="Minimum 8 characters">
-                  <input
+                  <PasswordInput
                     id="reset-new-password"
-                    type="password"
                     value={resetNewPass}
                     onChange={(e) => setResetNewPass(e.target.value)}
                     placeholder="Enter a new password"
-                    className={inputClassName}
+                    autoComplete="new-password"
                   />
                 </FormField>
                 <FormField label="Confirm New Password" htmlFor="reset-confirm-password" required>
-                  <input
+                  <PasswordInput
                     id="reset-confirm-password"
-                    type="password"
                     value={resetConfirmPass}
                     onChange={(e) => setResetConfirmPass(e.target.value)}
                     placeholder="Re-enter your new password"
-                    className={inputClassName}
+                    autoComplete="new-password"
                   />
                 </FormField>
                 <button
@@ -364,13 +361,12 @@ export function SignupPage() {
               hint="Minimum 8 characters"
               error={fieldErrors.password}
             >
-              <input
+              <PasswordInput
                 id="signup-password"
-                type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Create a secure password"
-                className={inputClassName}
+                autoComplete="new-password"
               />
             </FormField>
 
@@ -380,13 +376,12 @@ export function SignupPage() {
               required
               error={fieldErrors.confirmPassword}
             >
-              <input
+              <PasswordInput
                 id="signup-confirm"
-                type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter your password"
-                className={inputClassName}
+                autoComplete="new-password"
               />
             </FormField>
 

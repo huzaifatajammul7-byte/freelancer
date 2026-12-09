@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { WorkspaceLayout } from '../components/Layout';
 import { FormField, inputClassName, textareaClassName } from '../components/FormField';
+import { PasswordInput } from '../components/PasswordInput';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 
@@ -219,21 +220,19 @@ export function SettingsPage() {
         <form onSubmit={handleChangePassword} className="p-7 bg-white border border-neutral-200 rounded-xl space-y-4">
           <h2 className="font-display text-lg font-bold text-neutral-900">Change Password</h2>
           <FormField label="Current Password" htmlFor="chg-cur" required>
-            <input
+            <PasswordInput
               id="chg-cur"
-              type="password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              className={inputClassName}
+              autoComplete="current-password"
             />
           </FormField>
           <FormField label="New Password" htmlFor="chg-new" required hint="Minimum 8 characters">
-            <input
+            <PasswordInput
               id="chg-new"
-              type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className={inputClassName}
+              autoComplete="new-password"
             />
           </FormField>
           <button

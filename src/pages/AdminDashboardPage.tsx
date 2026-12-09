@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { PublicLayout, WorkspaceLayout } from '../components/Layout';
 import { FormField, inputClassName, selectClassName, textareaClassName } from '../components/FormField';
+import { PasswordInput } from '../components/PasswordInput';
 import { Spinner } from '../components/LoadingState';
 import { AnimatedNumber } from '../components/AnimatedStat';
 import { useAuth } from '../context/AuthContext';
@@ -132,25 +133,23 @@ export function AdminDashboardPage() {
               className="mt-6 space-y-4"
             >
               <FormField label="Admin Passcode" htmlFor="adm-pass" required>
-                <input
+                <PasswordInput
                   id="adm-pass"
-                  type="password"
                   value={passcode}
                   onChange={(e) => setPasscode(e.target.value)}
                   placeholder="Enter administrator passcode"
-                  className={inputClassName}
+                  autoComplete="current-password"
                 />
               </FormField>
 
               {needsFirstRunClaim && (
                 <FormField label="Confirm Admin Passcode" htmlFor="adm-confirm" required>
-                  <input
+                  <PasswordInput
                     id="adm-confirm"
-                    type="password"
                     value={confirmPasscode}
                     onChange={(e) => setConfirmPasscode(e.target.value)}
                     placeholder="Confirm administrator passcode"
-                    className={inputClassName}
+                    autoComplete="new-password"
                   />
                 </FormField>
               )}
