@@ -10,8 +10,28 @@ export type EmailDeliveryResult = {
   reason?: 'not_configured' | 'provider_error' | 'network_error';
 };
 
+type EmailProvider = 'brevo' | 'resend';
+
+/**
+ * Brevo is used when its key is set because it can send from a single verified email
+ * address, so no domain is needed. Resend stays as the fallback.
+ */
+function activeProvider(): EmailProvider | null {
+  const from = process.env.EMAIL_FROM?.trim();
+  if (!from) return null;
+  if (process.env.BREVO_API_KEY?.trim()) return 'brevo';
+  if (process.env.RESEND_API_KEY?.trim()) return 'resend';
+  return null;
+}
+
+function splitAddress(value: string): { name: string; email: string } {
+  const match = value.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (match) return { name: match[1].replace(/^"|"$/g, '') || 'FreelanceHub', email: match[2].trim() };
+  return { name: 'FreelanceHub', email: value.trim() };
+}
+
 export function isEmailDeliveryConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.EMAIL_FROM?.trim());
+  return activeProvider() !== null;
 }
 
 function escapeHtml(value: string): string {
@@ -29,25 +49,42 @@ async function sendEmail(input: {
   html: string;
   text: string;
 }): Promise<EmailDeliveryResult> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.EMAIL_FROM?.trim();
-  if (!apiKey || !from) return { sent: false, reason: 'not_configured' };
+  const provider = activeProvider();
+  const from = process.env.EMAIL_FROM?.trim() ?? '';
+  if (!provider || !from) return { sent: false, reason: 'not_configured' };
 
   try {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [input.to],
-        subject: input.subject,
-        html: input.html,
-        text: input.text,
-      }),
-    });
+    const response =
+      provider === 'brevo'
+        ? await fetch('https://api.brevo.com/v3/smtp/email', {
+            method: 'POST',
+            headers: {
+              'api-key': process.env.BREVO_API_KEY?.trim() ?? '',
+              'Content-Type': 'application/json',
+              accept: 'application/json',
+            },
+            body: JSON.stringify({
+              sender: splitAddress(from),
+              to: [{ email: input.to }],
+              subject: input.subject,
+              htmlContent: input.html,
+              textContent: input.text,
+            }),
+          })
+        : await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${process.env.RESEND_API_KEY?.trim() ?? ''}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from,
+              to: [input.to],
+              subject: input.subject,
+              html: input.html,
+              text: input.text,
+            }),
+          });
 
     if (!response.ok) {
       const detail = (await response.text().catch(() => '')).slice(0, 300);
