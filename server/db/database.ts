@@ -398,6 +398,26 @@ class DatabaseManager {
     return this.mongoInitPromise;
   }
 
+  /**
+   * Serverless hosts run several instances in parallel and each one caches the snapshot it
+   * read at cold start. Re-reading the committed snapshot at the start of every request keeps
+   * those instances from overwriting rows (new users, admin setup, projects) created elsewhere,
+   * which otherwise made accounts and admin sessions appear to vanish after a reload.
+   */
+  async refreshFromMongo(): Promise<void> {
+    if (!this.mongoConnected) return;
+    try {
+      const existing = await SnapshotModel.findById('freelancehub_main').lean<{
+        data?: Partial<DatabaseSnapshot>;
+      } | null>();
+      if (existing?.data && typeof existing.data === 'object') {
+        this.data = this.normalizeSnapshot(existing.data);
+      }
+    } catch (err) {
+      console.error('MongoDB snapshot refresh failed, using cached snapshot:', err);
+    }
+  }
+
   isMongoConnected(): boolean {
     return this.mongoConnected;
   }

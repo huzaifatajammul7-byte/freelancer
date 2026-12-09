@@ -14,6 +14,7 @@ export default async function handler(
   res: ServerResponse
 ): Promise<void> {
   await db.initMongoIfConfigured();
+  await db.refreshFromMongo();
   await new Promise<void>((resolve) => {
     let settled = false;
     const done = () => {
