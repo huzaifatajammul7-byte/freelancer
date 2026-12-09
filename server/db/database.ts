@@ -42,6 +42,129 @@ function isBlobConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
 }
 
+type CollectionKey =
+  | 'users'
+  | 'freelancerProfiles'
+  | 'clientProfiles'
+  | 'portfolio'
+  | 'skills'
+  | 'assessments'
+  | 'assessmentResults'
+  | 'interviewSessions'
+  | 'projects'
+  | 'proposals'
+  | 'reviews'
+  | 'messages'
+  | 'notifications'
+  | 'reports'
+  | 'auditLogs';
+
+const SNAPSHOT_COLLECTIONS: CollectionKey[] = [
+  'users',
+  'freelancerProfiles',
+  'clientProfiles',
+  'portfolio',
+  'skills',
+  'assessments',
+  'assessmentResults',
+  'interviewSessions',
+  'projects',
+  'proposals',
+  'reviews',
+  'messages',
+  'notifications',
+  'reports',
+  'auditLogs',
+];
+
+function cloneSnapshot(snapshot: DatabaseSnapshot): DatabaseSnapshot {
+  return JSON.parse(JSON.stringify(snapshot)) as DatabaseSnapshot;
+}
+
+function recordKey(item: unknown): string {
+  if (item && typeof item === 'object') {
+    const id = (item as { id?: unknown }).id;
+    if (typeof id === 'string' && id) return `id:${id}`;
+  }
+  return `value:${JSON.stringify(item)}`;
+}
+
+function sameRecord(a: unknown, b: unknown): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Three-way merge of one collection: `base` is the snapshot this instance last read from the
+ * store, `local` holds this instance's changes, `remote` is what is committed right now.
+ * A record that only one side added survives, so a saved user can never be erased by another
+ * instance writing its older snapshot over it.
+ */
+function mergeCollection<T>(base: T[], local: T[], remote: T[]): T[] {
+  const baseMap = new Map(base.map((item) => [recordKey(item), item]));
+  const localMap = new Map(local.map((item) => [recordKey(item), item]));
+  const remoteMap = new Map(remote.map((item) => [recordKey(item), item]));
+
+  const resolve = (key: string): T | undefined => {
+    const b = baseMap.get(key);
+    const l = localMap.get(key);
+    const r = remoteMap.get(key);
+    const localChanged = !sameRecord(l, b);
+    const remoteChanged = !sameRecord(r, b);
+
+    if (localChanged && !remoteChanged) return l;
+    if (!localChanged && remoteChanged) return r;
+    if (localChanged && remoteChanged) return l ?? r;
+    return l;
+  };
+
+  const merged: T[] = [];
+  const seen = new Set<string>();
+  for (const key of remoteMap.keys()) {
+    const value = resolve(key);
+    if (value !== undefined) {
+      merged.push(value);
+      seen.add(key);
+    }
+  }
+  for (const key of localMap.keys()) {
+    if (seen.has(key)) continue;
+    const value = resolve(key);
+    if (value !== undefined) merged.push(value);
+  }
+  return merged;
+}
+
+function mergeSnapshots(
+  base: DatabaseSnapshot,
+  local: DatabaseSnapshot,
+  remote: DatabaseSnapshot
+): DatabaseSnapshot {
+  const merged = { ...remote };
+  const target = merged as unknown as Record<CollectionKey, unknown[]>;
+  for (const key of SNAPSHOT_COLLECTIONS) {
+    target[key] = mergeCollection(
+      (base[key] ?? []) as unknown[],
+      (local[key] ?? []) as unknown[],
+      (remote[key] ?? []) as unknown[]
+    );
+  }
+  merged.adminCredential = sameRecord(local.adminCredential, base.adminCredential)
+    ? remote.adminCredential
+    : local.adminCredential;
+  return merged;
+}
+
+function isBlobPreconditionError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { name?: string; code?: string; message?: string };
+  return (
+    candidate.name === 'BlobPreconditionFailedError' ||
+    candidate.code === 'precondition_failed' ||
+    /precondition/i.test(candidate.message ?? '')
+  );
+}
+
 // Demo accounts shipped with early builds. They must never appear in the admin console,
 // so any snapshot that still contains them is cleaned on load.
 const DEMO_ACCOUNT_EMAILS = new Set([
@@ -215,6 +338,8 @@ class DatabaseManager {
   private blobConnected = false;
   private blobInitPromise: Promise<void> | null = null;
   private blobWriteQueue: Promise<void> = Promise.resolve();
+  // Last snapshot this instance read from (or wrote to) the shared store, used as the merge base.
+  private lastSyncedSnapshot: DatabaseSnapshot | null = null;
 
   constructor() {
     try {
@@ -438,9 +563,11 @@ class DatabaseManager {
         if (existing) {
           this.data = existing;
           this.purgeDemoRecords();
+          this.lastSyncedSnapshot = cloneSnapshot(this.data);
           this.writeLocalFile();
         } else {
           await this.writeSnapshotToBlob(this.data);
+          this.lastSyncedSnapshot = cloneSnapshot(this.data);
         }
         this.blobConnected = true;
         console.log('Connected to the Vercel Blob snapshot store.');
@@ -454,6 +581,14 @@ class DatabaseManager {
   }
 
   private async readSnapshotFromBlob(): Promise<DatabaseSnapshot | null> {
+    const result = await this.readSnapshotFromBlobWithEtag();
+    return result ? result.snapshot : null;
+  }
+
+  private async readSnapshotFromBlobWithEtag(): Promise<{
+    snapshot: DatabaseSnapshot;
+    etag: string;
+  } | null> {
     const result = await getBlob(BLOB_SNAPSHOT_PATH, {
       access: 'private',
       // Always read the committed snapshot, never a CDN-cached earlier copy.
@@ -462,7 +597,10 @@ class DatabaseManager {
     if (!result || result.statusCode !== 200 || !result.stream) return null;
     const text = await new Response(result.stream).text();
     if (!text.trim()) return null;
-    return this.normalizeSnapshot(JSON.parse(text) as Partial<DatabaseSnapshot>);
+    return {
+      snapshot: this.normalizeSnapshot(JSON.parse(text) as Partial<DatabaseSnapshot>),
+      etag: result.blob.etag ?? '',
+    };
   }
 
   private async writeSnapshotToBlob(snapshot: DatabaseSnapshot): Promise<void> {
@@ -475,12 +613,63 @@ class DatabaseManager {
     });
   }
 
+  /**
+   * Commits this instance's snapshot without losing rows written by other instances.
+   * The committed snapshot is re-read, merged with the local changes (three-way merge
+   * against the last version this instance synced) and written back with an ETag guard.
+   * If another instance wrote in between, the ETag no longer matches, so the merge is
+   * retried on top of its snapshot instead of overwriting it.
+   */
+  private async commitSnapshotToBlob(local: DatabaseSnapshot): Promise<void> {
+    let candidate = local;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const remote = await this.readSnapshotFromBlobWithEtag();
+
+      if (!remote) {
+        await this.writeSnapshotToBlob(candidate);
+        this.adoptCommittedSnapshot(candidate);
+        return;
+      }
+
+      const base = this.lastSyncedSnapshot ?? remote.snapshot;
+      const merged = mergeSnapshots(base, candidate, remote.snapshot);
+
+      try {
+        await putBlob(BLOB_SNAPSHOT_PATH, JSON.stringify(merged), {
+          access: 'private',
+          allowOverwrite: true,
+          addRandomSuffix: false,
+          contentType: 'application/json',
+          cacheControlMaxAge: 60,
+          ...(remote.etag ? { ifMatch: remote.etag } : {}),
+        });
+        this.adoptCommittedSnapshot(merged);
+        return;
+      } catch (err) {
+        if (!isBlobPreconditionError(err)) throw err;
+        // Another instance committed first: retry on top of what it saved.
+        candidate = merged;
+      }
+    }
+
+    throw new Error('Vercel Blob snapshot write kept conflicting with other instances.');
+  }
+
+  private adoptCommittedSnapshot(snapshot: DatabaseSnapshot): void {
+    this.data = snapshot;
+    // The merge base must be a copy: later route mutations must not rewrite it.
+    this.lastSyncedSnapshot = cloneSnapshot(snapshot);
+    this.writeLocalFile();
+  }
+
   async refreshFromBlob(): Promise<void> {
     if (!this.blobConnected) return;
     try {
       const existing = await this.readSnapshotFromBlob();
       if (existing) {
         this.data = existing;
+        this.lastSyncedSnapshot = cloneSnapshot(existing);
       }
     } catch (err) {
       console.error('Vercel Blob snapshot refresh failed, using cached snapshot:', err);
@@ -520,10 +709,10 @@ class DatabaseManager {
     }
 
     if (this.blobConnected) {
-      const snapshotClone = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
+      const snapshotClone = cloneSnapshot(this.data);
       this.blobWriteQueue = this.blobWriteQueue
         .then(async () => {
-          await this.writeSnapshotToBlob(snapshotClone);
+          await this.commitSnapshotToBlob(snapshotClone);
         })
         .catch((err) => {
           console.error('Vercel Blob snapshot persist failed:', err);
