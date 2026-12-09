@@ -250,15 +250,15 @@ router.get('/ai-interview/sessions', requireAuth, requireRole('freelancer'), (re
 
 router.post('/ai-interview/sessions/start', requireAuth, requireRole('freelancer'), (req: AuthenticatedRequest, res) => {
   const track = assertPlainString(req.body?.track, 100);
-  const screenSharingActive = req.body?.screenSharingActive === true;
+  const cameraActive = req.body?.cameraActive === true;
 
   if (!track) {
     res.status(400).json({ error: 'Interview track is required.' });
     return;
   }
-  if (!screenSharingActive) {
+  if (!cameraActive) {
     res.status(400).json({
-      error: 'Screen sharing permission must be active before starting the AI interview.',
+      error: 'Camera permission must be active before starting the AI interview.',
     });
     return;
   }
@@ -267,7 +267,7 @@ router.post('/ai-interview/sessions/start', requireAuth, requireRole('freelancer
   for (const prev of db.state.interviewSessions) {
     if (prev.userId === req.auth!.userId && prev.status === 'active') {
       prev.status = 'terminated';
-      prev.screenSharingActive = false;
+      prev.cameraActive = false;
       prev.endedAt = now;
       prev.interruptionReason = 'Superseded by a new authorized interview session';
       prev.updatedAt = now;
@@ -279,7 +279,7 @@ router.post('/ai-interview/sessions/start', requireAuth, requireRole('freelancer
     userId: req.auth!.userId,
     track,
     status: 'active',
-    screenSharingActive: true,
+    cameraActive: true,
     startedAt: now,
     endedAt: null,
     interruptionReason: null,
@@ -295,7 +295,7 @@ router.post('/ai-interview/sessions/start', requireAuth, requireRole('freelancer
     'INTERVIEW_SESSION_STARTED',
     'interview_session',
     session.id,
-    `Started authorized AI interview session for "${track}" with screen sharing enabled`
+    `Started authorized AI interview session for "${track}" with camera verification enabled`
   );
   db.persist();
 
@@ -320,10 +320,10 @@ router.post('/ai-interview/sessions/:id/interrupt', requireAuth, requireRole('fr
   const status = req.body?.status === 'terminated' ? 'terminated' : 'interrupted';
   const reason =
     assertPlainString(req.body?.reason, 200) ||
-    'Interview session terminated due to leaving or stopping screen sharing';
+    'Interview session terminated due to leaving or stopping the camera';
 
   session.status = status;
-  session.screenSharingActive = false;
+  session.cameraActive = false;
   session.endedAt = now;
   session.interruptionReason = reason;
   session.updatedAt = now;
@@ -351,7 +351,7 @@ router.post('/ai-interview/sessions/:id/interrupt', requireAuth, requireRole('fr
 router.post('/ai-interview/evaluate', requireAuth, requireRole('freelancer'), async (req: AuthenticatedRequest, res) => {
   const sessionId = assertPlainString(req.body?.sessionId, 80);
   const track = assertPlainString(req.body?.track, 100);
-  const screenSharingActive = req.body?.screenSharingActive === true;
+  const cameraActive = req.body?.cameraActive === true;
   const responses = Array.isArray(req.body?.responses) ? req.body.responses : [];
 
   if (!sessionId) {
@@ -374,12 +374,12 @@ router.post('/ai-interview/evaluate', requireAuth, requireRole('freelancer'), as
     return;
   }
 
-  if (!screenSharingActive) {
+  if (!cameraActive) {
     const now = new Date().toISOString();
     session.status = 'interrupted';
-    session.screenSharingActive = false;
+    session.cameraActive = false;
     session.endedAt = now;
-    session.interruptionReason = 'Screen sharing stopped before submission';
+    session.interruptionReason = 'Camera stopped before submission';
     session.updatedAt = now;
     db.addAuditLog(
       req.auth!.userId,
@@ -387,11 +387,11 @@ router.post('/ai-interview/evaluate', requireAuth, requireRole('freelancer'), as
       'INTERVIEW_SESSION_INTERRUPTED',
       'interview_session',
       session.id,
-      'Submission rejected: screen sharing was inactive'
+      'Submission rejected: the camera was not active'
     );
     db.persist();
     res.status(403).json({
-      error: 'Screen sharing is no longer active. Your interview session has been interrupted.',
+      error: 'Your camera is no longer active. Your interview session has been interrupted.',
     });
     return;
   }
@@ -477,7 +477,7 @@ router.post('/ai-interview/evaluate', requireAuth, requireRole('freelancer'), as
     };
 
     session.status = 'completed';
-    session.screenSharingActive = false;
+    session.cameraActive = false;
     session.endedAt = now;
     session.score = clampedScore;
     session.interruptionReason = null;

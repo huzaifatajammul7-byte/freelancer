@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Monitor, MonitorCheck, AlertTriangle, ShieldAlert, XCircle, Clock } from 'lucide-react';
+import { Camera, CameraOff, AlertTriangle, ShieldAlert, XCircle, Clock } from 'lucide-react';
 import { WorkspaceLayout, PublicLayout } from '../components/Layout';
 import { FormField, selectClassName, textareaClassName } from '../components/FormField';
 import { AnimatedProgressBar } from '../components/MotionPrimitives';
@@ -39,7 +39,7 @@ export function AIInterviewPage() {
   const [phase, setPhase] = useState<InterviewPhase>('setup');
   const [startingSession, setStartingSession] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [screenSharingActive, setScreenSharingActive] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
   const [activeSession, setActiveSession] = useState<InterviewSession | null>(null);
   const [sessionsHistory, setSessionsHistory] = useState<InterviewSession[]>([]);
   const [error, setError] = useState('');
@@ -101,7 +101,7 @@ export function AIInterviewPage() {
     if (previewVideoRef.current) {
       previewVideoRef.current.srcObject = null;
     }
-    setScreenSharingActive(false);
+    setCameraActive(false);
   }, []);
 
   const sendInterruptKeepalive = useCallback(
@@ -173,7 +173,7 @@ export function AIInterviewPage() {
     }
   }, [phase]);
 
-  // Monitor active interview session for screen share stop, navigation away, tab close, or unmount
+  // Monitor the active interview session for camera stop, navigation away, tab close, or unmount
   useEffect(() => {
     if (phase !== 'active') return;
 
@@ -188,8 +188,8 @@ export function AIInterviewPage() {
       if (!hasLiveVideo) {
         void interruptAndRedirect(
           'interrupted',
-          'Screen sharing stopped',
-          'Screen sharing stopped during your AI interview. The session was interrupted and you must log in again to start a new session.'
+          'Camera stopped',
+          'Your camera stopped during the AI interview. The session was interrupted and you must log in again to start a new session.'
         );
       }
     }, 1000);
@@ -305,10 +305,10 @@ export function AIInterviewPage() {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
       setError(
-        'Screen sharing is required for the AI Interview, but your current browser does not support screen capture.'
+        'Camera access is required for the AI Interview identity check, but your current browser does not expose a camera API.'
       );
       setStartingSession(false);
       return;
@@ -316,9 +316,11 @@ export function AIInterviewPage() {
 
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          frameRate: { ideal: 15, max: 30 },
+          facingMode: 'user',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
         },
         audio: false,
       });
@@ -326,7 +328,7 @@ export function AIInterviewPage() {
       const videoTrack = stream.getVideoTracks()[0];
       if (!videoTrack || videoTrack.readyState !== 'live') {
         for (const t of stream.getTracks()) t.stop();
-        setError('Screen sharing did not start. Please share a screen or window to begin the interview.');
+        setError('Your camera did not start. Please allow camera access to begin the interview.');
         setStartingSession(false);
         return;
       }
@@ -336,15 +338,15 @@ export function AIInterviewPage() {
         token,
         body: {
           track,
-          screenSharingActive: true,
+          cameraActive: true,
         },
       });
 
       const onEnded = () => {
         void interruptAndRedirect(
           'interrupted',
-          'Screen sharing stopped',
-          'Screen sharing stopped during your AI interview. The session was interrupted and you must log in again to start a new session.'
+          'Camera stopped',
+          'Your camera stopped during the AI interview. The session was interrupted and you must log in again to start a new session.'
         );
       };
 
@@ -355,7 +357,7 @@ export function AIInterviewPage() {
       activeSessionRef.current = startRes.session;
       sessionAuthTokenRef.current = token;
       setActiveSession(startRes.session);
-      setScreenSharingActive(true);
+      setCameraActive(true);
       setAnswers(['', '', '']);
       setPhase('active');
       await loadSessionHistory();
@@ -371,10 +373,10 @@ export function AIInterviewPage() {
       }
       const message =
         err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'AbortError')
-          ? 'Screen sharing permission was denied or cancelled. Screen sharing is mandatory before starting the AI interview.'
+          ? 'Camera permission was denied or cancelled. A live camera feed is mandatory before starting the AI interview.'
           : err instanceof Error
             ? err.message
-            : 'Unable to enable screen sharing. Please grant permission to start the interview.';
+            : 'Unable to enable your camera. Please grant camera permission to start the interview.';
       setError(message);
     } finally {
       setStartingSession(false);
@@ -405,11 +407,11 @@ export function AIInterviewPage() {
         streamRef.current.getVideoTracks().some((vt) => vt.readyState === 'live')
     );
 
-    if (!hasLiveShare || !screenSharingActive) {
+    if (!hasLiveShare || !cameraActive) {
       await interruptAndRedirect(
         'interrupted',
-        'Screen sharing stopped',
-        'Screen sharing stopped before submission. Your interview was interrupted and you must log in again.'
+        'Camera stopped',
+        'Your camera stopped before submission. Your interview was interrupted and you must log in again.'
       );
       return;
     }
@@ -431,7 +433,7 @@ export function AIInterviewPage() {
         body: {
           sessionId: activeSession.id,
           track,
-          screenSharingActive: true,
+          cameraActive: true,
           responses: questions.map((question, idx) => ({
             question,
             answer: answers[idx],
@@ -460,7 +462,7 @@ export function AIInterviewPage() {
         <p className="text-sm font-semibold text-purple-700 mb-1">Proctored Technical Evaluation</p>
         <h2 className="font-display text-2xl font-bold text-neutral-900">AI Interview Assessment</h2>
         <p className="mt-2 text-sm text-neutral-600 leading-relaxed">
-          Answer three structured engineering or design prompts for your chosen specialty while sharing your screen. Evaluated scores are saved directly to your verified freelancer profile for clients.
+          Answer three structured engineering or design prompts for your chosen specialty with your camera on so your identity can be verified. Evaluated scores are saved directly to your verified freelancer profile for clients.
         </p>
       </div>
 
@@ -573,16 +575,16 @@ export function AIInterviewPage() {
             </select>
           </FormField>
 
-          {/* Screen-Sharing Permission Gate */}
+          {/* Camera Identity-Verification Gate */}
           <div className="p-5 bg-neutral-50 border border-neutral-200 rounded-xl space-y-4">
             <div className="flex items-start gap-3">
-              <Monitor className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+              <Camera className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
               <div className="space-y-1.5">
                 <h3 className="font-display text-base font-bold text-neutral-900">
-                  Mandatory Screen Sharing Required
+                  Mandatory Camera Identity Check
                 </h3>
                 <p className="text-xs text-neutral-600 leading-relaxed">
-                  To protect assessment integrity, you must enable live screen sharing before the interview questions unlock. Your session is tracked on the server from start to completion.
+                  To protect assessment integrity, turn on your camera and show your face before the interview questions unlock. Screen sharing is not required. Your session is tracked on the server from start to completion.
                 </p>
               </div>
             </div>
@@ -593,8 +595,8 @@ export function AIInterviewPage() {
                 <span>Session Rules Before You Begin</span>
               </p>
               <ul className="list-disc pl-5 space-y-1">
-                <li>Screen sharing must remain active until you submit all interview answers.</li>
-                <li>Stopping screen sharing, cancelling, closing the tab, or navigating to another page immediately terminates the interview.</li>
+                <li>Your camera must stay on until you submit all interview answers.</li>
+                <li>Turning the camera off, cancelling, closing the tab, or navigating to another page immediately terminates the interview.</li>
                 <li>Any interrupted session is saved in the database and signs you out to the Login page.</li>
               </ul>
             </div>
@@ -606,9 +608,9 @@ export function AIInterviewPage() {
                 disabled={startingSession}
                 className="fh-btn inline-flex items-center gap-2 px-5 h-11 text-sm font-semibold text-white bg-purple-700 rounded-lg hover:bg-purple-800 disabled:opacity-60 whitespace-nowrap"
               >
-                <MonitorCheck className="w-4 h-4" />
+                <Camera className="w-4 h-4" />
                 <span>
-                  {startingSession ? 'Requesting Screen Share...' : 'Enable Screen Sharing & Start Interview'}
+                  {startingSession ? 'Requesting Camera Access...' : 'Enable Camera & Start Interview'}
                 </span>
               </button>
             </div>
@@ -616,7 +618,7 @@ export function AIInterviewPage() {
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Active Screen-Sharing Status Bar */}
+          {/* Active Camera Status Bar */}
           <div className="p-5 bg-white border border-emerald-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <div className="w-24 h-16 rounded-lg overflow-hidden border border-neutral-200 bg-neutral-900 shrink-0">
@@ -630,8 +632,8 @@ export function AIInterviewPage() {
               </div>
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
-                  <MonitorCheck className="w-4 h-4 text-emerald-700" />
-                  <span>Screen Sharing Active</span>
+                  <Camera className="w-4 h-4 text-emerald-700" />
+                  <span>Camera Verification Active</span>
                 </div>
                 <p className="text-sm font-bold text-neutral-900">{track}</p>
                 <p className="text-xs text-neutral-500">
@@ -682,7 +684,7 @@ export function AIInterviewPage() {
 
             <button
               type="submit"
-              disabled={submitting || !screenSharingActive}
+              disabled={submitting || !cameraActive}
               className="fh-btn px-6 h-11 text-sm font-semibold text-white bg-purple-700 rounded-lg hover:bg-purple-800 disabled:opacity-60"
             >
               {submitting ? 'Evaluating Interview...' : 'Submit Interview for Evaluation'}

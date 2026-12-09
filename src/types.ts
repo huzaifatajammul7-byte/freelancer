@@ -257,7 +257,7 @@ export interface InterviewSession {
   userId: string;
   track: string;
   status: 'active' | 'completed' | 'interrupted' | 'terminated';
-  screenSharingActive: boolean;
+  cameraActive: boolean;
   startedAt: string;
   endedAt: string | null;
   interruptionReason: string | null;

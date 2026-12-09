@@ -270,7 +270,7 @@ export interface InterviewSession {
   userId: string;
   track: string;
   status: InterviewSessionStatus;
-  screenSharingActive: boolean;
+  cameraActive: boolean;
   startedAt: string;
   endedAt: string | null;
   interruptionReason: string | null;
