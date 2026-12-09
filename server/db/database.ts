@@ -2,8 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import mongoose from 'mongoose';
 import { get as getBlob, put as putBlob } from '@vercel/blob';
+import {
+  isPostgresConfigured,
+  readPostgresSnapshot,
+  readPostgresUpload,
+  savePostgresUpload,
+  writePostgresSnapshot,
+} from './postgres.ts';
 import type { DatabaseSnapshot } from '../types.ts';
 import { hashPassword } from '../middleware/security.ts';
 
@@ -27,7 +33,7 @@ const DATA_DIR = resolveDataDir();
 const DB_FILE = path.join(DATA_DIR, 'freelancehub.json');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 
-// Serverless hosts give every instance its own /tmp, so when MongoDB credentials are
+// Serverless hosts give every instance its own /tmp, so when PostgreSQL credentials are
 // unavailable the app falls back to a private Vercel Blob store that all instances share.
 const BLOB_SNAPSHOT_PATH = 'freelancehub/snapshot.json';
 const BLOB_UPLOAD_PREFIX = 'freelancehub/uploads';
@@ -35,25 +41,6 @@ const BLOB_UPLOAD_PREFIX = 'freelancehub/uploads';
 function isBlobConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
 }
-
-const snapshotSchema = new mongoose.Schema(
-  {
-    _id: { type: String, required: true },
-    data: { type: mongoose.Schema.Types.Mixed, required: true },
-    updatedAt: { type: Date, default: Date.now },
-  },
-  { collection: 'freelancehub_snapshots', versionKey: false }
-);
-
-const uploadSchema = new mongoose.Schema(
-  {
-    _id: { type: String, required: true },
-    mimeType: { type: String, required: true },
-    data: { type: Buffer, required: true },
-    createdAt: { type: Date, default: Date.now },
-  },
-  { collection: 'freelancehub_uploads', versionKey: false }
-);
 
 // Demo accounts shipped with early builds. They must never appear in the admin console,
 // so any snapshot that still contains them is cleaned on load.
@@ -65,11 +52,6 @@ const DEMO_ACCOUNT_EMAILS = new Set([
   'client@northstar.demo',
   'marcus@veridian.demo',
 ]);
-
-const SnapshotModel =
-  mongoose.models.AppSnapshot || mongoose.model('AppSnapshot', snapshotSchema);
-const UploadModel =
-  mongoose.models.AppUpload || mongoose.model('AppUpload', uploadSchema);
 
 function createSeedData(): DatabaseSnapshot {
   return {
@@ -227,9 +209,9 @@ function createSeedData(): DatabaseSnapshot {
 
 class DatabaseManager {
   private data: DatabaseSnapshot;
-  private mongoConnected = false;
-  private mongoInitPromise: Promise<void> | null = null;
-  private mongoWriteQueue: Promise<void> = Promise.resolve();
+  private postgresConnected = false;
+  private postgresInitPromise: Promise<void> | null = null;
+  private postgresWriteQueue: Promise<void> = Promise.resolve();
   private blobConnected = false;
   private blobInitPromise: Promise<void> | null = null;
   private blobWriteQueue: Promise<void> = Promise.resolve();
@@ -369,46 +351,51 @@ class DatabaseManager {
       fs.writeFileSync(tmpFile, JSON.stringify(this.data, null, 2), 'utf8');
       fs.renameSync(tmpFile, DB_FILE);
     } catch {
-      // Ignore disk write failures when backed by MongoDB or read-only storage
+      // Ignore disk write failures when backed by PostgreSQL or read-only storage
     }
   }
 
-  async initMongoIfConfigured(): Promise<void> {
-    if (this.mongoConnected) return;
-    if (this.mongoInitPromise) return this.mongoInitPromise;
+  async initPostgresIfConfigured(): Promise<void> {
+    if (this.postgresConnected) return;
+    if (this.postgresInitPromise) return this.postgresInitPromise;
+    if (!isPostgresConfigured()) return;
 
-    const uri = process.env.MONGODB_URI?.trim();
-    if (!uri) return;
-
-    this.mongoInitPromise = (async () => {
+    this.postgresInitPromise = (async () => {
       try {
-        await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
-        const existing = await SnapshotModel.findById('freelancehub_main').lean<{
-          data?: Partial<DatabaseSnapshot>;
-        } | null>();
+        const existing = await readPostgresSnapshot();
 
-        if (existing?.data && typeof existing.data === 'object') {
-          this.data = this.normalizeSnapshot(existing.data);
+        if (existing && typeof existing === 'object') {
+          this.data = this.normalizeSnapshot(existing as Partial<DatabaseSnapshot>);
           this.purgeDemoRecords();
           this.writeLocalFile();
         } else {
-          const initialSnapshot = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
-          await SnapshotModel.findByIdAndUpdate(
-            'freelancehub_main',
-            { $set: { data: initialSnapshot, updatedAt: new Date() } },
-            { upsert: true }
-          ).exec();
+          // First run on Postgres: import the snapshot this deployment already had, so an
+          // existing Blob-backed site keeps its users and projects after the switch.
+          let initialSnapshot = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
+          if (isBlobConfigured()) {
+            try {
+              const blobSnapshot = await this.readSnapshotFromBlob();
+              if (blobSnapshot) {
+                initialSnapshot = blobSnapshot;
+                this.data = blobSnapshot;
+                this.writeLocalFile();
+              }
+            } catch (err) {
+              console.error('Snapshot import from Vercel Blob skipped:', err);
+            }
+          }
+          await writePostgresSnapshot(initialSnapshot);
         }
 
-        this.mongoConnected = true;
-        console.log('Connected to MongoDB via MONGODB_URI.');
+        this.postgresConnected = true;
+        console.log('Connected to PostgreSQL snapshot store.');
       } catch (err) {
-        this.mongoInitPromise = null;
-        console.error('MongoDB connection failed, continuing with local persistent store:', err);
+        this.postgresInitPromise = null;
+        console.error('PostgreSQL connection failed, continuing with local persistent store:', err);
       }
     })();
 
-    return this.mongoInitPromise;
+    return this.postgresInitPromise;
   }
 
   /**
@@ -417,32 +404,32 @@ class DatabaseManager {
    * those instances from overwriting rows (new users, admin setup, projects) created elsewhere,
    * which otherwise made accounts and admin sessions appear to vanish after a reload.
    */
-  async refreshFromMongo(): Promise<void> {
-    if (!this.mongoConnected) return;
+  async refreshFromPostgres(): Promise<void> {
+    if (!this.postgresConnected) return;
     try {
-      const existing = await SnapshotModel.findById('freelancehub_main').lean<{
-        data?: Partial<DatabaseSnapshot>;
-      } | null>();
-      if (existing?.data && typeof existing.data === 'object') {
-        this.data = this.normalizeSnapshot(existing.data);
+      const existing = await readPostgresSnapshot();
+      if (existing && typeof existing === 'object') {
+        this.data = this.normalizeSnapshot(existing as Partial<DatabaseSnapshot>);
       }
     } catch (err) {
-      console.error('MongoDB snapshot refresh failed, using cached snapshot:', err);
+      console.error('PostgreSQL snapshot refresh failed, using cached snapshot:', err);
     }
   }
 
-  isMongoConnected(): boolean {
-    return this.mongoConnected;
+  isPostgresConnected(): boolean {
+    return this.postgresConnected;
   }
 
   /**
-   * Shares one JSON snapshot through a private Vercel Blob store. Used when MongoDB
+   * Shares one JSON snapshot through a private Vercel Blob store. Used when PostgreSQL
    * credentials are missing or rejected, so signups and admin changes survive reloads
    * instead of disappearing with the instance that created them.
    */
   async initBlobIfConfigured(): Promise<void> {
     if (this.blobConnected) return;
     if (this.blobInitPromise) return this.blobInitPromise;
+    // PostgreSQL is the primary store; the Blob snapshot must not overwrite newer data.
+    if (this.postgresConnected) return;
     if (!isBlobConfigured()) return;
 
     this.blobInitPromise = (async () => {
@@ -500,10 +487,10 @@ class DatabaseManager {
     }
   }
 
-  /** Mongo when available, otherwise the shared Blob snapshot, otherwise this instance. */
+  /** Postgres when available, otherwise the shared Blob snapshot, otherwise this instance. */
   async refreshFromStore(): Promise<void> {
-    if (this.mongoConnected) {
-      await this.refreshFromMongo();
+    if (this.postgresConnected) {
+      await this.refreshFromPostgres();
       return;
     }
     await this.refreshFromBlob();
@@ -520,18 +507,14 @@ class DatabaseManager {
   persist(): void {
     this.writeLocalFile();
 
-    if (this.mongoConnected) {
+    if (this.postgresConnected) {
       const snapshotClone = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
-      this.mongoWriteQueue = this.mongoWriteQueue
+      this.postgresWriteQueue = this.postgresWriteQueue
         .then(async () => {
-          await SnapshotModel.findByIdAndUpdate(
-            'freelancehub_main',
-            { $set: { data: snapshotClone, updatedAt: new Date() } },
-            { upsert: true }
-          ).exec();
+          await writePostgresSnapshot(snapshotClone);
         })
         .catch((err) => {
-          console.error('MongoDB snapshot persist failed:', err);
+          console.error('PostgreSQL snapshot persist failed:', err);
         });
       return;
     }
@@ -549,17 +532,13 @@ class DatabaseManager {
   }
 
   async flush(): Promise<void> {
-    await this.mongoWriteQueue;
+    await this.postgresWriteQueue;
     await this.blobWriteQueue;
   }
 
   async saveUploadedFile(storedName: string, mimeType: string, buffer: Buffer): Promise<void> {
-    if (this.mongoConnected) {
-      await UploadModel.findByIdAndUpdate(
-        storedName,
-        { $set: { mimeType, data: buffer, createdAt: new Date() } },
-        { upsert: true }
-      ).exec();
+    if (this.postgresConnected) {
+      await savePostgresUpload(storedName, mimeType, buffer);
       return;
     }
 
@@ -574,37 +553,17 @@ class DatabaseManager {
   }
 
   async readUploadedFile(storedName: string): Promise<{ mimeType: string; data: Buffer } | null> {
-    if (!this.mongoConnected) {
-      if (!this.blobConnected) return null;
-      const blob = await getBlob(`${BLOB_UPLOAD_PREFIX}/${storedName}`, { access: 'private' });
-      if (!blob || blob.statusCode !== 200 || !blob.stream) return null;
-      const bytes = Buffer.from(await new Response(blob.stream).arrayBuffer());
-      return {
-        mimeType: blob.blob.contentType || 'application/octet-stream',
-        data: bytes,
-      };
+    if (this.postgresConnected) {
+      return readPostgresUpload(storedName);
     }
 
-    const doc = await UploadModel.findById(storedName).lean<{
-      mimeType?: string;
-      data?: Buffer | { buffer?: ArrayBuffer | Uint8Array };
-    } | null>();
-    if (!doc || !doc.data) return null;
-
-    let buf: Buffer;
-    if (Buffer.isBuffer(doc.data)) {
-      buf = doc.data;
-    } else if (doc.data instanceof Uint8Array) {
-      buf = Buffer.from(doc.data);
-    } else if (doc.data.buffer) {
-      buf = Buffer.from(doc.data.buffer as Uint8Array);
-    } else {
-      return null;
-    }
-
+    if (!this.blobConnected) return null;
+    const blob = await getBlob(`${BLOB_UPLOAD_PREFIX}/${storedName}`, { access: 'private' });
+    if (!blob || blob.statusCode !== 200 || !blob.stream) return null;
+    const bytes = Buffer.from(await new Response(blob.stream).arrayBuffer());
     return {
-      mimeType: doc.mimeType || 'application/octet-stream',
-      data: buf,
+      mimeType: blob.blob.contentType || 'application/octet-stream',
+      data: bytes,
     };
   }
 

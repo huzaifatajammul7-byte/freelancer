@@ -34,6 +34,9 @@ export interface User {
   accountType: AccountType;
   emailVerified: boolean;
   verificationToken: string | null;
+  verificationTokenExpiresAt?: string | null;
+  passwordResetToken?: string | null;
+  passwordResetTokenExpiresAt?: string | null;
   status: 'active' | 'suspended';
   notificationPrefs: NotificationPreferences;
   createdAt: string;

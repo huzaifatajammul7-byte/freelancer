@@ -63,8 +63,8 @@ export function createApp(): express.Express {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      database: db.isMongoConnected()
-        ? 'mongodb'
+      database: db.isPostgresConnected()
+        ? 'postgresql'
         : db.isBlobConnected()
           ? 'vercel-blob'
           : 'local-persistent',

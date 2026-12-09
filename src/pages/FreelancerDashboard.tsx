@@ -15,14 +15,13 @@ import { apiFetch } from '../lib/api';
 import type { Project, Proposal, Notification, AssessmentResult } from '../types';
 
 export function FreelancerDashboard() {
-  const { user, token, freelancerProfile, refreshMe } = useAuth();
+  const { user, token, freelancerProfile } = useAuth();
   const [projects, setProjects] = useState<Project[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [awardedProjects, setAwardedProjects] = useState<Project[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [assessmentHistory, setAssessmentHistory] = useState<AssessmentResult[]>([]);
   const [loading, setLoading] = useState(true);
-  const [verifyingEmail, setVerifyingEmail] = useState(false);
 
   useEffect(() => {
     if (!token) {
@@ -47,17 +46,6 @@ export function FreelancerDashboard() {
         .catch(() => {}),
     ]).finally(() => setLoading(false));
   }, [token]);
-
-  const handleVerifyEmail = async () => {
-    if (!token) return;
-    setVerifyingEmail(true);
-    try {
-      await apiFetch('/api/auth/verify-email', { method: 'POST', token });
-      await refreshMe();
-    } finally {
-      setVerifyingEmail(false);
-    }
-  };
 
   const matchedProjects = [...projects].sort(
     (a, b) => (b.skillMatchPercent ?? 0) - (a.skillMatchPercent ?? 0)
@@ -96,14 +84,12 @@ export function FreelancerDashboard() {
               Confirm your email address ({user.email}) to unlock full client trust signals.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleVerifyEmail}
-            disabled={verifyingEmail}
+          <Link
+            to="/verify-email"
             className="fh-btn px-4 py-2 text-xs font-semibold text-white bg-purple-700 rounded-lg hover:bg-purple-800 whitespace-nowrap shrink-0"
           >
-            {verifyingEmail ? 'Verifying...' : 'Confirm Email Now'}
-          </button>
+            Confirm Email Now
+          </Link>
         </FadeInView>
       )}
 

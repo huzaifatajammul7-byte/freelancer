@@ -32,7 +32,7 @@ function openLocalBrowser(url: string): void {
 }
 
 async function startServer() {
-  await db.initMongoIfConfigured();
+  await db.initPostgresIfConfigured();
   await db.initBlobIfConfigured();
 
   const app = createApp();

@@ -15,7 +15,11 @@ import {
 } from '../middleware/security.ts';
 import { getClientProfileCompletion, serializeClientProfile } from '../utils/clientProfile.ts';
 import { getOnboardingState } from '../utils/onboarding.ts';
-import { isEmailDeliveryConfigured, sendVerificationEmail } from '../utils/email.ts';
+import {
+  isEmailDeliveryConfigured,
+  sendPasswordResetEmail,
+  sendVerificationEmail,
+} from '../utils/email.ts';
 import type { User } from '../types.ts';
 
 const router = express.Router();
@@ -34,6 +38,58 @@ function safeTokenEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b);
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
+
+const VERIFICATION_CODE_TTL_MS = 15 * 60 * 1000;
+const VERIFICATION_RESEND_COOLDOWN_MS = 60 * 1000;
+const PASSWORD_RESET_CODE_TTL_MS = 15 * 60 * 1000;
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+
+/** Six-digit email code; it is only ever delivered by email. */
+function createVerificationCode(): string {
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+}
+
+function verificationCodeExpired(user: User): boolean {
+  if (!user.verificationTokenExpiresAt) return false;
+  return Date.parse(user.verificationTokenExpiresAt) <= Date.now();
+}
+
+function issueVerificationCode(user: User): string {
+  const code = createVerificationCode();
+  user.verificationToken = code;
+  user.verificationTokenExpiresAt = new Date(Date.now() + VERIFICATION_CODE_TTL_MS).toISOString();
+  return code;
+}
+
+/** Blocks resends that would spam the mailbox within the cooldown window. */
+function verificationResendThrottled(user: User): boolean {
+  if (!user.verificationTokenExpiresAt) return false;
+  const remaining = Date.parse(user.verificationTokenExpiresAt) - Date.now();
+  return remaining > VERIFICATION_CODE_TTL_MS - VERIFICATION_RESEND_COOLDOWN_MS;
+}
+
+function issuePasswordResetCode(user: User): string {
+  const code = createVerificationCode();
+  user.passwordResetToken = code;
+  user.passwordResetTokenExpiresAt = new Date(
+    Date.now() + PASSWORD_RESET_CODE_TTL_MS
+  ).toISOString();
+  return code;
+}
+
+function passwordResetCodeExpired(user: User): boolean {
+  if (!user.passwordResetTokenExpiresAt) return true;
+  return Date.parse(user.passwordResetTokenExpiresAt) <= Date.now();
+}
+
+function passwordResetThrottled(user: User): boolean {
+  if (!user.passwordResetTokenExpiresAt) return false;
+  const remaining = Date.parse(user.passwordResetTokenExpiresAt) - Date.now();
+  return remaining > PASSWORD_RESET_CODE_TTL_MS - PASSWORD_RESET_COOLDOWN_MS;
+}
+
+const PASSWORD_RESET_REQUEST_MESSAGE =
+  'If that email address belongs to an account, a 6-digit reset code has been emailed to it. The code expires in 15 minutes.';
 
 function sanitizeUser(user: User) {
   return {
@@ -82,8 +138,18 @@ router.post('/signup', authLimiter, async (req, res) => {
     return;
   }
 
+  // Without a mail provider there is no way to confirm the address, and the code
+  // must never travel back through the API response.
+  if (!isEmailDeliveryConfigured()) {
+    res.status(503).json({
+      error:
+        'Email verification is not configured on this server, so new accounts cannot be created right now. Please try again later.',
+    });
+    return;
+  }
+
   const userId = db.newId('usr');
-  const verificationToken = crypto.randomBytes(16).toString('hex');
+  const verificationToken = createVerificationCode();
   const now = new Date().toISOString();
 
   const newUser: User = {
@@ -94,6 +160,7 @@ router.post('/signup', authLimiter, async (req, res) => {
     accountType,
     emailVerified: false,
     verificationToken,
+    verificationTokenExpiresAt: new Date(Date.now() + VERIFICATION_CODE_TTL_MS).toISOString(),
     status: 'active',
     notificationPrefs: {
       emailProposals: true,
@@ -149,6 +216,25 @@ router.post('/signup', authLimiter, async (req, res) => {
     });
   }
 
+  const delivery = await sendVerificationEmail({
+    to: emailRaw,
+    fullName,
+    code: verificationToken,
+  });
+
+  if (!delivery.sent) {
+    // Roll the half-created account back so no unverifiable account can linger.
+    db.state.users = db.state.users.filter((u) => u.id !== userId);
+    db.state.freelancerProfiles = db.state.freelancerProfiles.filter((p) => p.userId !== userId);
+    db.state.clientProfiles = db.state.clientProfiles.filter((p) => p.userId !== userId);
+    db.persist();
+    res.status(502).json({
+      error:
+        'We could not send the verification email to that address. Please check the address and try again.',
+    });
+    return;
+  }
+
   db.addNotification(
     userId,
     'system',
@@ -160,12 +246,6 @@ router.post('/signup', authLimiter, async (req, res) => {
   );
   db.addAuditLog(userId, emailRaw, 'USER_REGISTERED', 'user', userId, `Registered as ${accountType}`);
   db.persist();
-
-  const delivery = await sendVerificationEmail({
-    to: emailRaw,
-    fullName,
-    code: verificationToken,
-  });
 
   const token = signToken({ userId, email: emailRaw, accountType });
   const createdClientProfile =
@@ -181,9 +261,7 @@ router.post('/signup', authLimiter, async (req, res) => {
     user: sanitizeUser(newUser),
     clientProfile: createdClientProfile,
     onboarding: buildOnboarding(newUser),
-    emailSent: delivery.sent,
-    // Only exposed for local development when no mail provider is configured.
-    verificationPreviewToken: isEmailDeliveryConfigured() ? null : verificationToken,
+    emailSent: true,
   });
 });
 
@@ -222,14 +300,21 @@ router.post('/login', authLimiter, async (req, res) => {
       : null;
 
   let emailSent = false;
-  if (!user.emailVerified && user.verificationToken) {
-    const delivery = await sendVerificationEmail({
-      to: user.email,
-      fullName: user.fullName,
-      code: user.verificationToken,
-      isResend: true,
-    });
-    emailSent = delivery.sent;
+  if (!user.emailVerified) {
+    if (!user.verificationToken || verificationCodeExpired(user)) {
+      issueVerificationCode(user);
+      db.persist();
+    }
+    const pendingCode = user.verificationToken;
+    if (pendingCode && isEmailDeliveryConfigured()) {
+      const delivery = await sendVerificationEmail({
+        to: user.email,
+        fullName: user.fullName,
+        code: pendingCode,
+        isResend: true,
+      });
+      emailSent = delivery.sent;
+    }
   }
 
   res.json({
@@ -238,9 +323,6 @@ router.post('/login', authLimiter, async (req, res) => {
     clientProfile,
     onboarding: buildOnboarding(user),
     emailSent,
-    // Only exposed for local development when no mail provider is configured.
-    verificationPreviewToken:
-      user.emailVerified || isEmailDeliveryConfigured() ? null : user.verificationToken,
   });
 });
 
@@ -260,9 +342,14 @@ router.post('/verify-email', requireAuth, authLimiter, (req: AuthenticatedReques
     return;
   }
 
-  const submittedToken = assertPlainString(req.body?.token, 128);
+  const submittedToken = assertPlainString(req.body?.token, 128).replace(/\s+/g, '');
   const expectedToken = user.verificationToken ?? '';
-  if (!submittedToken || !expectedToken || !safeTokenEqual(submittedToken, expectedToken)) {
+  if (
+    !submittedToken ||
+    !expectedToken ||
+    verificationCodeExpired(user) ||
+    !safeTokenEqual(submittedToken, expectedToken)
+  ) {
     db.addAuditLog(
       user.id,
       user.email,
@@ -280,6 +367,7 @@ router.post('/verify-email', requireAuth, authLimiter, (req: AuthenticatedReques
 
   user.emailVerified = true;
   user.verificationToken = null;
+  user.verificationTokenExpiresAt = null;
   db.addAuditLog(user.id, user.email, 'EMAIL_VERIFIED', 'user', user.id, 'Confirmed email address verification');
   db.addNotification(
     user.id,
@@ -309,29 +397,88 @@ router.post('/resend-verification', requireAuth, authLimiter, async (req: Authen
     res.status(400).json({ error: 'This email address is already verified.' });
     return;
   }
+  if (!isEmailDeliveryConfigured()) {
+    res.status(503).json({ error: 'Email delivery is not configured on this server.' });
+    return;
+  }
+  if (verificationResendThrottled(user)) {
+    res.status(429).json({
+      error: 'A verification code was sent moments ago. Please wait a minute before requesting another one.',
+    });
+    return;
+  }
 
-  user.verificationToken = crypto.randomBytes(16).toString('hex');
+  const freshCode = issueVerificationCode(user);
   db.addAuditLog(user.id, user.email, 'EMAIL_VERIFICATION_RESENT', 'user', user.id, 'Issued a new email verification code');
   db.persist();
 
   const delivery = await sendVerificationEmail({
     to: user.email,
     fullName: user.fullName,
-    code: user.verificationToken,
+    code: freshCode,
     isResend: true,
   });
 
+  if (!delivery.sent) {
+    res.status(502).json({ error: 'We could not send the verification email. Please try again shortly.' });
+    return;
+  }
+
   res.json({
-    message: delivery.sent
-      ? 'A new verification code has been emailed to you.'
-      : 'A new verification code has been issued for this account.',
-    emailSent: delivery.sent,
-    verificationPreviewToken: isEmailDeliveryConfigured() ? null : user.verificationToken,
+    message: 'A new verification code has been emailed to you. Check your inbox and spam folder.',
+    emailSent: true,
   });
 });
 
+/**
+ * Step 1 of the password reset: email a 6-digit code. The response is always the
+ * same so the endpoint cannot be used to discover which addresses have accounts.
+ */
+router.post('/request-password-reset', authLimiter, async (req, res) => {
+  const emailRaw = assertPlainString(req.body?.email, 254).toLowerCase();
+
+  if (!isValidEmail(emailRaw)) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (!isEmailDeliveryConfigured()) {
+    res.status(503).json({
+      error: 'Password reset emails are not configured on this server. Please try again later.',
+    });
+    return;
+  }
+
+  const user = db.state.users.find(
+    (u) => u.email.toLowerCase() === emailRaw && u.accountType !== 'admin'
+  );
+
+  if (!user || user.status === 'suspended' || passwordResetThrottled(user)) {
+    res.json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+    return;
+  }
+
+  const code = issuePasswordResetCode(user);
+  db.addAuditLog(user.id, user.email, 'PASSWORD_RESET_REQUESTED', 'user', user.id, 'Issued a password reset code');
+  db.persist();
+
+  const delivery = await sendPasswordResetEmail({
+    to: user.email,
+    fullName: user.fullName,
+    code,
+  });
+
+  if (!delivery.sent) {
+    res.status(502).json({ error: 'We could not send the reset email. Please try again shortly.' });
+    return;
+  }
+
+  res.json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+});
+
+/** Step 2: only a valid, unexpired code from the mailbox can change the password. */
 router.post('/reset-password', authLimiter, (req, res) => {
   const emailRaw = assertPlainString(req.body?.email, 254).toLowerCase();
+  const code = assertPlainString(req.body?.code, 16).replace(/\s+/g, '');
   const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
   const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
 
@@ -348,14 +495,33 @@ router.post('/reset-password', authLimiter, (req, res) => {
     return;
   }
 
-  const user = db.state.users.find((u) => u.email.toLowerCase() === emailRaw && u.accountType !== 'admin');
-  if (!user) {
-    res.status(404).json({ error: 'No standard user account matched that email address.' });
+  const user = db.state.users.find(
+    (u) => u.email.toLowerCase() === emailRaw && u.accountType !== 'admin'
+  );
+  const expectedCode = user?.passwordResetToken ?? '';
+
+  // Same message for every failure so no account details leak.
+  if (
+    !user ||
+    !code ||
+    !expectedCode ||
+    passwordResetCodeExpired(user) ||
+    !safeTokenEqual(code, expectedCode)
+  ) {
+    if (user) {
+      db.addAuditLog(user.id, user.email, 'PASSWORD_RESET_FAILED', 'user', user.id, 'Rejected an invalid or expired reset code');
+      db.persist();
+    }
+    res.status(400).json({
+      error: 'That reset code is invalid or expired. Request a new code and try again.',
+    });
     return;
   }
 
   user.passwordHash = hashPassword(newPassword);
-  db.addAuditLog(user.id, user.email, 'PASSWORD_RESET', 'user', user.id, 'Completed password reset flow');
+  user.passwordResetToken = null;
+  user.passwordResetTokenExpiresAt = null;
+  db.addAuditLog(user.id, user.email, 'PASSWORD_RESET', 'user', user.id, 'Completed password reset with an emailed code');
   db.persist();
   res.json({ message: 'Password updated successfully. You can now log in with your new password.' });
 });

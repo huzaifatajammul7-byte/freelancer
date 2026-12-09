@@ -51,13 +51,13 @@ router.post('/uploads', requireAuth, async (req, res) => {
     }
     fs.writeFileSync(targetPath, buffer);
   } catch {
-    // On read-only hosts rely on MongoDB durable storage
+    // On read-only hosts rely on PostgreSQL durable storage
   }
 
   try {
     await db.saveUploadedFile(storedName, mimeType, buffer);
   } catch (err) {
-    console.error('MongoDB upload store error:', err);
+    console.error('PostgreSQL upload store error:', err);
   }
 
   res.status(201).json({
@@ -94,7 +94,7 @@ router.get('/uploads/:filename', async (req, res) => {
       return;
     }
   } catch (err) {
-    console.error('MongoDB upload read error:', err);
+    console.error('PostgreSQL upload read error:', err);
   }
 
   res.status(404).json({ error: 'Uploaded file not found.' });

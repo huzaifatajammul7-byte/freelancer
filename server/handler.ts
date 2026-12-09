@@ -13,7 +13,7 @@ export default async function handler(
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
-  await db.initMongoIfConfigured();
+  await db.initPostgresIfConfigured();
   await db.initBlobIfConfigured();
   await db.refreshFromStore();
   await new Promise<void>((resolve) => {

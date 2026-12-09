@@ -83,7 +83,7 @@ export async function sendVerificationEmail(input: {
           <p style="margin:0;font-size:18px;font-weight:700;color:#6d28d9;">FreelanceHub</p>
           <h1 style="margin:14px 0 0;font-size:20px;line-height:1.3;">${heading}</h1>
           <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#404040;">
-            Hi ${safeName}, use the code below to confirm your email address. Every workspace action stays locked until this step is complete.
+            Hi ${safeName}, use the 6-digit code below to confirm your email address. It expires in 15 minutes. Every workspace action stays locked until this step is complete.
           </p>
         </td>
       </tr>
@@ -110,11 +110,65 @@ export async function sendVerificationEmail(input: {
   </body>
 </html>`;
 
-  const text = `FreelanceHub — ${heading}\n\nHi ${input.fullName || 'there'},\n\nYour verification code:\n${input.code}\n\nVerify at ${verifyUrl}\n\nIf you did not create this account, ignore this email.`;
+  const text = `FreelanceHub — ${heading}\n\nHi ${input.fullName || 'there'},\n\nYour 6-digit verification code:\n${input.code}\n\nIt expires in 15 minutes. Enter it at ${verifyUrl}\n\nIf you did not create this account, ignore this email.`;
 
   return sendEmail({
     to: input.to,
     subject: input.isResend ? 'Your new FreelanceHub verification code' : 'Verify your FreelanceHub email',
+    html,
+    text,
+  });
+}
+
+export async function sendPasswordResetEmail(input: {
+  to: string;
+  fullName: string;
+  code: string;
+}): Promise<EmailDeliveryResult> {
+  const safeName = escapeHtml(input.fullName || 'there');
+  const safeCode = escapeHtml(input.code);
+
+  const html = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#f5f3ff;font-family:'DM Sans',Arial,sans-serif;color:#171717;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e5e5e5;border-radius:14px;">
+      <tr>
+        <td style="padding:28px 28px 8px;">
+          <p style="margin:0;font-size:18px;font-weight:700;color:#6d28d9;">FreelanceHub</p>
+          <h1 style="margin:14px 0 0;font-size:20px;line-height:1.3;">Reset your password</h1>
+          <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#404040;">
+            Hi ${safeName}, use the 6-digit code below to choose a new password. It expires in 15 minutes.
+          </p>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px;">
+          <div style="font-family:'JetBrains Mono',Consolas,monospace;font-size:22px;letter-spacing:2px;font-weight:600;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:10px;padding:14px 16px;text-align:center;">
+            ${safeCode}
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:0 28px 8px;">
+          <p style="margin:0;font-size:13px;line-height:1.6;color:#525252;">
+            Enter this code on the password reset form. Your current password keeps working until the code is confirmed. If you did not ask for this, you can ignore this email — your account stays unchanged.
+          </p>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px 28px;">
+          <p style="margin:0;font-size:11px;color:#a3a3a3;">This is an automated message from FreelanceHub.</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  const text = `FreelanceHub — Reset your password\n\nHi ${input.fullName || 'there'},\n\nYour 6-digit password reset code:\n${input.code}\n\nIt expires in 15 minutes. Your current password keeps working until this code is confirmed. If you did not ask for this, ignore this email.`;
+
+  return sendEmail({
+    to: input.to,
+    subject: 'Reset your FreelanceHub password',
     html,
     text,
   });

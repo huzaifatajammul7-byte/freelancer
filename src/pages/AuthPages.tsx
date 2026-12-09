@@ -7,7 +7,6 @@ import { PasswordInput } from '../components/PasswordInput';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { entryPath } from '../lib/onboarding';
-import { writeVerificationPreviewToken } from '../lib/verification';
 import type { User, OnboardingState } from '../types';
 
 export function LoginPage() {
@@ -40,6 +39,8 @@ export function LoginPage() {
 
   const [showReset, setShowReset] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetSending, setResetSending] = useState(false);
   const [resetNewPass, setResetNewPass] = useState('');
   const [resetConfirmPass, setResetConfirmPass] = useState('');
   const [resetMessage, setResetMessage] = useState('');
@@ -55,12 +56,11 @@ export function LoginPage() {
 
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ token: string; user: User; verificationPreviewToken?: string | null }>('/api/auth/login', {
+      const res = await apiFetch<{ token: string; user: User }>('/api/auth/login', {
         method: 'POST',
         body: { email, password },
       });
       const session = await setSession(res.token, res.user);
-      writeVerificationPreviewToken(res.verificationPreviewToken ?? null);
       navigate(entryPath(session?.user ?? res.user, session?.onboarding ?? null));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to log in.');
@@ -69,20 +69,47 @@ export function LoginPage() {
     }
   };
 
+  const handleSendResetCode = async () => {
+    setResetError('');
+    setResetMessage('');
+    if (!resetEmail.trim()) {
+      setResetError('Enter your account email address first.');
+      return;
+    }
+    setResetSending(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/auth/request-password-reset', {
+        method: 'POST',
+        body: { email: resetEmail },
+      });
+      setResetMessage(res.message);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Unable to send a reset code.');
+    } finally {
+      setResetSending(false);
+    }
+  };
+
   const handlePasswordReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setResetError('');
     setResetMessage('');
+    if (!resetCode.trim()) {
+      setResetError('Enter the 6-digit code we emailed you.');
+      return;
+    }
     try {
       const res = await apiFetch<{ message: string }>('/api/auth/reset-password', {
         method: 'POST',
         body: {
           email: resetEmail,
+          code: resetCode,
           newPassword: resetNewPass,
           confirmPassword: resetConfirmPass,
         },
       });
       setResetMessage(res.message);
+      setResetCode('');
       setResetNewPass('');
       setResetConfirmPass('');
     } catch (err) {
@@ -210,6 +237,32 @@ export function LoginPage() {
                     className={inputClassName}
                   />
                 </FormField>
+                <button
+                  type="button"
+                  onClick={handleSendResetCode}
+                  disabled={resetSending}
+                  className="fh-btn w-full h-10 px-4 text-xs font-semibold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 disabled:opacity-60"
+                >
+                  {resetSending ? 'Sending reset code...' : 'Email me a 6-digit reset code'}
+                </button>
+                <FormField
+                  label="Reset Code"
+                  htmlFor="reset-code"
+                  required
+                  hint="6-digit code from the email; expires in 15 minutes"
+                >
+                  <input
+                    id="reset-code"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter the code from your email"
+                    className={inputClassName}
+                    autoComplete="one-time-code"
+                  />
+                </FormField>
                 <FormField label="New Password" htmlFor="reset-new-password" required hint="Minimum 8 characters">
                   <PasswordInput
                     id="reset-new-password"
@@ -287,13 +340,11 @@ export function SignupPage() {
         token: string;
         user: User;
         onboarding?: OnboardingState | null;
-        verificationPreviewToken?: string | null;
       }>('/api/auth/signup', {
         method: 'POST',
         body: { fullName, email, password, confirmPassword, accountType },
       });
       const session = await setSession(res.token, res.user);
-      writeVerificationPreviewToken(res.verificationPreviewToken ?? null);
       navigate(entryPath(session?.user ?? res.user, session?.onboarding ?? null));
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to create account.');
