@@ -41,8 +41,8 @@ const BLOB_UPLOAD_PREFIX = 'freelancehub/uploads';
 // snapshot and silently drop the users they had just saved. A short lease on this path
 // serialises the read-merge-write step across instances.
 const BLOB_LOCK_PATH = 'freelancehub/write.lock';
-const BLOB_LOCK_TTL_MS = 10_000;
-const BLOB_LOCK_WAIT_MS = 6_000;
+const BLOB_LOCK_TTL_MS = 20_000;
+const BLOB_LOCK_WAIT_MS = 40_000;
 
 function isBlobConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
@@ -737,6 +737,7 @@ class DatabaseManager {
   private async commitSnapshotToBlob(local: DatabaseSnapshot): Promise<void> {
     const lockId = await this.acquireBlobLock();
     if (!lockId) {
+      // Committing without the lease can overwrite another instance, so it is a red flag.
       console.warn('Blob snapshot lock stayed busy; committing without the lease.');
     }
 
@@ -774,6 +775,7 @@ class DatabaseManager {
       } catch (err) {
         if (!isBlobPreconditionError(err)) throw err;
         // Another instance committed first: retry on top of what it saved.
+        console.warn(`Snapshot write conflicted, retrying (attempt ${attempt + 1}).`);
         candidate = merged;
         await delay(40 + Math.random() * 160);
         continue;
@@ -788,6 +790,7 @@ class DatabaseManager {
         return;
       }
 
+      console.warn(`Snapshot verify found missing rows, retrying (attempt ${attempt + 1}).`);
       candidate = stored ? mergeSnapshots(this.lastSyncedSnapshot ?? stored, merged, stored) : merged;
       await delay(40 + Math.random() * 160);
     }
