@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { MailCheck } from 'lucide-react';
 import { PublicLayout } from '../components/Layout';
 import { FormField, inputClassName } from '../components/FormField';
@@ -11,6 +11,8 @@ import type { OnboardingState } from '../types';
 export function VerifyEmailPage() {
   const { user, token, onboarding, refreshMe, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const emailDelivered = (location.state as { emailSent?: boolean } | null)?.emailSent !== false;
 
   const [code, setCode] = useState('');
   const [notice, setNotice] = useState('');
@@ -109,10 +111,31 @@ export function VerifyEmailPage() {
             </div>
           )}
 
-          <div className="mt-5 p-3.5 text-xs text-neutral-700 bg-neutral-50 border border-neutral-200 rounded-lg leading-relaxed">
-            We emailed a 6-digit verification code to{' '}
-            <span className="font-semibold text-neutral-900">{user?.email ?? 'your email address'}</span>
-            . It expires in 15 minutes. Check your inbox and spam folder.
+          <div
+            className={
+              emailDelivered
+                ? 'mt-5 p-3.5 text-xs text-neutral-700 bg-neutral-50 border border-neutral-200 rounded-lg leading-relaxed'
+                : 'mt-5 p-3.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg leading-relaxed'
+            }
+          >
+            {emailDelivered ? (
+              <>
+                We emailed a 6-digit verification code to{' '}
+                <span className="font-semibold text-neutral-900">
+                  {user?.email ?? 'your email address'}
+                </span>
+                . It expires in 15 minutes. Check your inbox and spam folder.
+              </>
+            ) : (
+              <>
+                Your account was created, but we could not send the code to{' '}
+                <span className="font-semibold text-neutral-900">
+                  {user?.email ?? 'your email address'}
+                </span>{' '}
+                yet. Use <span className="font-semibold">Email me a new code</span> below to try
+                again. Every action stays locked until the address is verified.
+              </>
+            )}
           </div>
 
           <form onSubmit={handleVerify} className="mt-6 space-y-5" noValidate>

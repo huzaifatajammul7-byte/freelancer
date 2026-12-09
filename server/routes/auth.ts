@@ -138,16 +138,6 @@ router.post('/signup', authLimiter, async (req, res) => {
     return;
   }
 
-  // Without a mail provider there is no way to confirm the address, and the code
-  // must never travel back through the API response.
-  if (!isEmailDeliveryConfigured()) {
-    res.status(503).json({
-      error:
-        'Email verification is not configured on this server, so new accounts cannot be created right now. Please try again later.',
-    });
-    return;
-  }
-
   const userId = db.newId('usr');
   const verificationToken = createVerificationCode();
   const now = new Date().toISOString();
@@ -216,23 +206,23 @@ router.post('/signup', authLimiter, async (req, res) => {
     });
   }
 
-  const delivery = await sendVerificationEmail({
-    to: emailRaw,
-    fullName,
-    code: verificationToken,
-  });
+  // The code never travels back through the API response: it can only be delivered
+  // by email. When the mail provider is unavailable the account is still created so
+  // it is visible in the admin panel, but every gated action stays locked until the
+  // address is verified.
+  const delivery = isEmailDeliveryConfigured()
+    ? await sendVerificationEmail({ to: emailRaw, fullName, code: verificationToken })
+    : { sent: false };
 
   if (!delivery.sent) {
-    // Roll the half-created account back so no unverifiable account can linger.
-    db.state.users = db.state.users.filter((u) => u.id !== userId);
-    db.state.freelancerProfiles = db.state.freelancerProfiles.filter((p) => p.userId !== userId);
-    db.state.clientProfiles = db.state.clientProfiles.filter((p) => p.userId !== userId);
-    db.persist();
-    res.status(502).json({
-      error:
-        'We could not send the verification email to that address. Please check the address and try again.',
-    });
-    return;
+    db.addAuditLog(
+      userId,
+      emailRaw,
+      'EMAIL_VERIFICATION_UNDELIVERED',
+      'user',
+      userId,
+      'Account created but the verification email could not be delivered'
+    );
   }
 
   db.addNotification(
@@ -261,7 +251,7 @@ router.post('/signup', authLimiter, async (req, res) => {
     user: sanitizeUser(newUser),
     clientProfile: createdClientProfile,
     onboarding: buildOnboarding(newUser),
-    emailSent: true,
+    emailSent: delivery.sent,
   });
 });
 

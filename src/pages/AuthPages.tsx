@@ -340,12 +340,16 @@ export function SignupPage() {
         token: string;
         user: User;
         onboarding?: OnboardingState | null;
+        emailSent?: boolean;
       }>('/api/auth/signup', {
         method: 'POST',
         body: { fullName, email, password, confirmPassword, accountType },
       });
       const session = await setSession(res.token, res.user);
-      navigate(entryPath(session?.user ?? res.user, session?.onboarding ?? null));
+      navigate(
+        entryPath(session?.user ?? res.user, session?.onboarding ?? null),
+        res.emailSent === false ? { state: { emailSent: false } } : undefined
+      );
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
