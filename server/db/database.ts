@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { del as delBlob, get as getBlob, put as putBlob } from '@vercel/blob';
+import { del as delBlob, get as getBlob, list as listBlobs, put as putBlob } from '@vercel/blob';
 import {
   isPostgresConfigured,
   readPostgresSnapshot,
@@ -650,21 +650,44 @@ class DatabaseManager {
     return result ? result.snapshot : null;
   }
 
+  /**
+   * Reads the committed snapshot together with its live ETag. `get` can answer from the CDN
+   * cache with an old ETag, and every conditional write then failed against the real one, which
+   * silently dropped saves. `list` is never cached, so its ETag is the live one, and fetching the
+   * blob URL with that ETag in the query string bypasses the cached body as well.
+   */
   private async readSnapshotFromBlobWithEtag(): Promise<{
     snapshot: DatabaseSnapshot;
     etag: string;
   } | null> {
-    const result = await getBlob(BLOB_SNAPSHOT_PATH, {
-      access: 'private',
-      // Always read the committed snapshot, never a CDN-cached earlier copy.
-      useCache: false,
-    });
-    if (!result || result.statusCode !== 200 || !result.stream) return null;
-    const text = await new Response(result.stream).text();
+    const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+    const listed = await listBlobs({ prefix: BLOB_SNAPSHOT_PATH, limit: 10 });
+    const entry = listed.blobs.find((blob) => blob.pathname === BLOB_SNAPSHOT_PATH);
+    if (!entry) return null;
+
+    let text = '';
+    if (token) {
+      try {
+        const response = await fetch(
+          `${entry.url}?v=${encodeURIComponent(entry.etag || String(Date.now()))}`,
+          { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+        );
+        if (response.ok) text = await response.text();
+      } catch {
+        // Fall back to the SDK read below.
+      }
+    }
+
+    if (!text.trim()) {
+      const result = await getBlob(BLOB_SNAPSHOT_PATH, { access: 'private', useCache: false });
+      if (!result || result.statusCode !== 200 || !result.stream) return null;
+      text = await new Response(result.stream).text();
+    }
     if (!text.trim()) return null;
+
     return {
       snapshot: this.normalizeSnapshot(JSON.parse(text) as Partial<DatabaseSnapshot>),
-      etag: result.blob.etag ?? '',
+      etag: entry.etag ?? '',
     };
   }
 
