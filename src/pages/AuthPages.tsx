@@ -314,6 +314,7 @@ export function SignupPage() {
   const [accountType, setAccountType] = useState<'freelancer' | 'client' | ''>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState('');
+  const [notice, setNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const validate = () => {
@@ -332,19 +333,35 @@ export function SignupPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setServerError('');
+    setNotice('');
     if (!validate()) return;
 
     setSubmitting(true);
     try {
       const res = await apiFetch<{
-        token: string;
-        user: User;
+        token?: string;
+        user?: User;
         onboarding?: OnboardingState | null;
         emailSent?: boolean;
+        existingUnverified?: boolean;
+        message?: string;
       }>('/api/auth/signup', {
         method: 'POST',
         body: { fullName, email, password, confirmPassword, accountType },
       });
+
+      if (res.existingUnverified) {
+        setNotice(
+          res.message ??
+            'This email is already registered but not verified. Check your inbox for a new code, or use "Forgot password".'
+        );
+        return;
+      }
+      if (!res.token || !res.user) {
+        setServerError('Unable to create account. Please try again.');
+        return;
+      }
+
       const session = await setSession(res.token, res.user);
       navigate(
         entryPath(session?.user ?? res.user, session?.onboarding ?? null),
@@ -382,6 +399,24 @@ export function SignupPage() {
                 role="alert"
               >
                 {serverError}
+              </motion.div>
+            )}
+            {notice && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2 }}
+                className="mt-5 p-3.5 text-sm text-purple-900 bg-purple-50 border border-purple-200 rounded-lg"
+                role="status"
+              >
+                {notice}{' '}
+                <Link
+                  to="/login"
+                  className="font-semibold text-purple-700 hover:underline transition-colors"
+                >
+                  Reset password
+                </Link>
               </motion.div>
             )}
           </AnimatePresence>

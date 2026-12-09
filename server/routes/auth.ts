@@ -134,7 +134,43 @@ router.post('/signup', authLimiter, async (req, res) => {
 
   const existing = db.state.users.find((u) => u.email.toLowerCase() === emailRaw);
   if (existing) {
-    res.status(409).json({ error: 'An account with this email address already exists.' });
+    if (!existing.emailVerified) {
+      // The account exists but was never confirmed: some signups were created before the
+      // persistence fix and never reached the shared store. Sending a fresh code lets the
+      // real owner finish signup, and the code proves ownership. Nothing is overwritten.
+      const freshCode = issueVerificationCode(existing);
+      db.addAuditLog(
+        existing.id,
+        existing.email,
+        'EMAIL_VERIFICATION_RESENT',
+        'user',
+        existing.id,
+        'Signup repeated for an unverified account; issued a new verification code'
+      );
+      db.persist();
+
+      const delivery = await sendVerificationEmail({
+        to: existing.email,
+        fullName: existing.fullName,
+        code: freshCode,
+        isResend: true,
+      });
+
+      res.status(200).json({
+        existingUnverified: true,
+        emailSent: delivery.sent,
+        message: delivery.sent
+          ? 'This email is already registered but not verified. We sent a new code — enter it on the verify page. If you do not know the password, use "Forgot password".'
+          : 'This email is already registered but not verified. We could not send the code right now — use "Resend code" on the verify page. If you do not know the password, use "Forgot password".',
+      });
+      return;
+    }
+
+    res.status(409).json({
+      error:
+        'An account with this email address already exists. Sign in instead, or use "Forgot password" to reset the password.',
+      code: 'EMAIL_EXISTS',
+    });
     return;
   }
 
