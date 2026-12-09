@@ -21,6 +21,7 @@ import {
   X,
   ChevronDown,
   Linkedin,
+  Github,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { InstallAppButton } from './InstallAppButton';
@@ -445,15 +446,44 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <p className="mt-3 text-sm text-neutral-600 leading-relaxed">
               A merit-driven marketplace connecting clients with freelancers evaluated by practical assessments, verified portfolios, and completed delivery.
             </p>
-            <a
-              href="https://www.linkedin.com/in/ayesha-sultan-11aa86440"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="FreelanceHub on LinkedIn"
-              className="mt-4 inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
-            >
-              <Linkedin className="w-5 h-5" aria-hidden="true" />
-            </a>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <a
+                href="https://www.linkedin.com/in/huzaifa-tajammul-36639a385/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Huzaifa Tajammul on LinkedIn"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+              >
+                <Linkedin className="w-5 h-5" aria-hidden="true" />
+              </a>
+              <a
+                href="https://github.com/huzaifatajammul7-byte"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Huzaifa Tajammul on GitHub"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+              >
+                <Github className="w-5 h-5" aria-hidden="true" />
+              </a>
+              <a
+                href="https://github.com/ayeshasultan1007-web"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Ayesha Sultan on GitHub"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+              >
+                <Github className="w-5 h-5" aria-hidden="true" />
+              </a>
+              <a
+                href="https://www.linkedin.com/in/ayesha-sultan-11aa86440"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Ayesha Sultan on LinkedIn"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+              >
+                <Linkedin className="w-5 h-5" aria-hidden="true" />
+              </a>
+            </div>
           </div>
           <div>
             <h3 className="text-sm font-semibold text-neutral-900 mb-3">Marketplace</h3>
