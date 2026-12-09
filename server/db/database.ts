@@ -172,6 +172,43 @@ export function mergeSnapshots(
   return merged;
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** True when every row of `want` is present in `have`. */
+function snapshotContains(have: DatabaseSnapshot, want: DatabaseSnapshot): boolean {
+  for (const key of SNAPSHOT_COLLECTIONS) {
+    const haveKeys = new Set(((have[key] ?? []) as unknown[]).map(recordKey));
+    for (const item of (want[key] ?? []) as unknown[]) {
+      if (!haveKeys.has(recordKey(item))) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Writes a snapshot into the live object instead of swapping the object: requests that are
+ * mid-flight hold references to these arrays, and replacing them dropped their new rows.
+ */
+function applySnapshotInPlace(target: DatabaseSnapshot, source: DatabaseSnapshot): void {
+  const targetRecord = target as unknown as Record<string, unknown[]>;
+  const sourceRecord = source as unknown as Record<string, unknown[]>;
+  for (const key of SNAPSHOT_COLLECTIONS) {
+    const incoming = sourceRecord[key] ?? [];
+    const current = targetRecord[key];
+    if (!Array.isArray(current)) {
+      targetRecord[key] = [...incoming];
+      continue;
+    }
+    if (current === incoming) continue;
+    current.length = 0;
+    for (const item of incoming) current.push(item);
+  }
+  target.deletions = [...(source.deletions ?? [])];
+  target.adminCredential = source.adminCredential;
+}
+
 function isBlobPreconditionError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const candidate = err as { name?: string; code?: string; message?: string };
@@ -642,7 +679,7 @@ class DatabaseManager {
   private async commitSnapshotToBlob(local: DatabaseSnapshot): Promise<void> {
     let candidate = local;
 
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       const remote = await this.readSnapshotFromBlobWithEtag();
 
       if (!remote) {
@@ -663,22 +700,37 @@ class DatabaseManager {
           cacheControlMaxAge: 60,
           ...(remote.etag ? { ifMatch: remote.etag } : {}),
         });
-        this.adoptCommittedSnapshot(merged);
-        return;
       } catch (err) {
         if (!isBlobPreconditionError(err)) throw err;
         // Another instance committed first: retry on top of what it saved.
         candidate = merged;
+        await delay(40 + Math.random() * 160);
+        continue;
       }
+
+      // Read the snapshot back: the store does not always reject a stale ETag, and a
+      // write that landed on top of a newer one has to be merged again, not trusted.
+      const stored = await this.readSnapshotFromBlob();
+      if (stored && snapshotContains(stored, merged)) {
+        this.adoptCommittedSnapshot(merged);
+        return;
+      }
+
+      candidate = stored ? mergeSnapshots(this.lastSyncedSnapshot ?? stored, merged, stored) : merged;
+      await delay(40 + Math.random() * 160);
     }
 
     throw new Error('Vercel Blob snapshot write kept conflicting with other instances.');
   }
 
-  private adoptCommittedSnapshot(snapshot: DatabaseSnapshot): void {
-    this.data = snapshot;
+  private adoptCommittedSnapshot(committed: DatabaseSnapshot): void {
+    // Rows this instance added while the write was in flight must survive the handover.
+    applySnapshotInPlace(
+      this.data,
+      mergeSnapshots(this.lastSyncedSnapshot ?? committed, this.data, committed)
+    );
     // The merge base must be a copy: later route mutations must not rewrite it.
-    this.lastSyncedSnapshot = cloneSnapshot(snapshot);
+    this.lastSyncedSnapshot = cloneSnapshot(committed);
     this.writeLocalFile();
   }
 
@@ -687,9 +739,12 @@ class DatabaseManager {
     try {
       const existing = await this.readSnapshotFromBlob();
       if (existing) {
-        // Merge rather than replace: another request on this instance may be holding rows
-        // that are not committed yet, and dropping them here is how they used to vanish.
-        this.data = mergeSnapshots(this.lastSyncedSnapshot ?? existing, this.data, existing);
+        // Merge in place: another request on this instance may be holding rows that are
+        // not committed yet, and dropping them here is how they used to vanish.
+        applySnapshotInPlace(
+          this.data,
+          mergeSnapshots(this.lastSyncedSnapshot ?? existing, this.data, existing)
+        );
         this.lastSyncedSnapshot = cloneSnapshot(existing);
       }
     } catch (err) {
