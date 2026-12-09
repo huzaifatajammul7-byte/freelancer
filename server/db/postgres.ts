@@ -109,6 +109,39 @@ export async function writePostgresSnapshot(snapshot: unknown): Promise<void> {
   );
 }
 
+/**
+ * Runs the merge callback inside a transaction that locks the snapshot row, so two requests
+ * can never read the same version and overwrite each other's saved rows.
+ */
+export async function mergePostgresSnapshot(
+  merge: (current: Record<string, unknown> | null) => unknown
+): Promise<Record<string, unknown>> {
+  await ensureSchema();
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query<{ data: Record<string, unknown> }>(
+      'SELECT data FROM freelancehub_snapshots WHERE id = $1 FOR UPDATE',
+      [SNAPSHOT_ID]
+    );
+    const current = result.rows[0]?.data ?? null;
+    const next = merge(current) as Record<string, unknown>;
+    await client.query(
+      `INSERT INTO freelancehub_snapshots (id, data, updated_at)
+       VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      [SNAPSHOT_ID, JSON.stringify(next)]
+    );
+    await client.query('COMMIT');
+    return next;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function savePostgresUpload(name: string, mimeType: string, buffer: Buffer): Promise<void> {
   await query(
     `INSERT INTO freelancehub_uploads (name, mime_type, data, created_at)

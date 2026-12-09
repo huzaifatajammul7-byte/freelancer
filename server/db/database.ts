@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { del as delBlob, get as getBlob, list as listBlobs, put as putBlob } from '@vercel/blob';
 import {
   isPostgresConfigured,
+  mergePostgresSnapshot,
   readPostgresSnapshot,
   readPostgresUpload,
   savePostgresUpload,
@@ -863,10 +864,22 @@ class DatabaseManager {
     this.writeLocalFile();
 
     if (this.postgresConnected) {
-      const snapshotClone = JSON.parse(JSON.stringify(this.data)) as DatabaseSnapshot;
       this.postgresWriteQueue = this.postgresWriteQueue
         .then(async () => {
-          await writePostgresSnapshot(snapshotClone);
+          const local = cloneSnapshot(this.data);
+          const base = this.lastSyncedSnapshot;
+          // The transaction locks the snapshot row, so the merge below always runs on the
+          // newest committed data and no concurrent request can overwrite a saved row.
+          const committed = await mergePostgresSnapshot((current) => {
+            const remote =
+              current && typeof current === 'object'
+                ? this.normalizeSnapshot(current as Partial<DatabaseSnapshot>)
+                : local;
+            return mergeSnapshots(base ?? remote, local, remote);
+          });
+          this.adoptCommittedSnapshot(
+            this.normalizeSnapshot(committed as Partial<DatabaseSnapshot>)
+          );
         })
         .catch((err) => {
           console.error('PostgreSQL snapshot persist failed:', err);
