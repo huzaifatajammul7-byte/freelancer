@@ -1,0 +1,171 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-brand: #6d28d9;
+  --color-brand-hover: #5b21b6;
+  --color-brand-soft: #f5f3ff;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #111827;
+    background-color: #ffffff;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  h1, h2 {
+    text-wrap: balance;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #6d28d9;
+    outline-offset: 2px;
+  }
+}
+
+@keyframes fh-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fh-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fh-shimmer {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.fh-animate-fade-up {
+  animation: fh-fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--fh-delay, 0ms);
+}
+
+.fh-animate-fade-in {
+  animation: fh-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.fh-card-hover {
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms ease,
+    box-shadow 200ms ease;
+}
+
+.fh-card-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 24px -12px rgba(17, 24, 39, 0.14);
+}
+
+.fh-img-zoom {
+  transition: transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.group:hover .fh-img-zoom {
+  transform: scale(1.03);
+}
+
+.fh-btn {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms ease;
+}
+
+.fh-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.fh-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.fh-nav-link {
+  position: relative;
+  transition: color 180ms ease;
+}
+
+.fh-nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  background-color: #6d28d9;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fh-nav-link:hover::after,
+.fh-nav-link[aria-current="page"]::after {
+  transform: scaleX(1);
+}
+
+.fh-skill-tag {
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fh-skill-tag:hover {
+  background-color: #f5f3ff;
+  border-color: #c4b5fd;
+  color: #5b21b6;
+  transform: translateY(-1px);
+}
+
+.fh-skeleton {
+  background-color: #e5e7eb;
+  animation: fh-shimmer 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .fh-card-hover:hover,
+  .fh-btn:hover:not(:disabled),
+  .fh-btn:active:not(:disabled),
+  .group:hover .fh-img-zoom,
+  .fh-skill-tag:hover {
+    transform: none !important;
+  }
+}
