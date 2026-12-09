@@ -665,8 +665,12 @@ class DatabaseManager {
     const entry = listed.blobs.find((blob) => blob.pathname === BLOB_SNAPSHOT_PATH);
     if (!entry) return null;
 
+    if (!token) return null;
+
+    // Never fall back to the cached SDK read here: a stale body would be merged back into the
+    // snapshot and could drop the rows another instance just saved.
     let text = '';
-    if (token) {
+    for (let attempt = 0; attempt < 3 && !text.trim(); attempt += 1) {
       try {
         const response = await fetch(
           `${entry.url}?v=${encodeURIComponent(entry.etag || String(Date.now()))}`,
@@ -674,14 +678,8 @@ class DatabaseManager {
         );
         if (response.ok) text = await response.text();
       } catch {
-        // Fall back to the SDK read below.
+        await delay(60 + Math.random() * 120);
       }
-    }
-
-    if (!text.trim()) {
-      const result = await getBlob(BLOB_SNAPSHOT_PATH, { access: 'private', useCache: false });
-      if (!result || result.statusCode !== 200 || !result.stream) return null;
-      text = await new Response(result.stream).text();
     }
     if (!text.trim()) return null;
 
@@ -804,18 +802,12 @@ class DatabaseManager {
         continue;
       }
 
-      // Read the snapshot back: the store does not always reject a stale ETag, and a
-      // write that landed on top of a newer one has to be merged again, not trusted.
-      const stored = await this.readSnapshotFromBlob();
-      if (stored && snapshotContains(stored, merged)) {
-        this.adoptCommittedSnapshot(merged);
-        console.log(`Snapshot committed (users: ${merged.users.length}).`);
-        return;
-      }
-
-      console.warn(`Snapshot verify found missing rows, retrying (attempt ${attempt + 1}).`);
-      candidate = stored ? mergeSnapshots(this.lastSyncedSnapshot ?? stored, merged, stored) : merged;
-      await delay(40 + Math.random() * 160);
+      // The lease plus the ETag guard make this write authoritative: the body was read fresh
+      // and nobody else can write while the lease is held, so no read-back is needed. Reading
+      // back used to see stale content and then merge that stale copy over good rows.
+      this.adoptCommittedSnapshot(merged);
+      console.log(`Snapshot committed (users: ${merged.users.length}).`);
+      return;
     }
 
     throw new Error('Vercel Blob snapshot write kept conflicting with other instances.');
