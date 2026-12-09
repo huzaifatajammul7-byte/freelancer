@@ -1,0 +1,121 @@
+/**
+ * Transactional email delivery.
+ *
+ * Uses Resend's HTTPS API (no SDK dependency) when RESEND_API_KEY and EMAIL_FROM
+ * are configured. Without them the app keeps working and exposes the
+ * verification code in the response for local development.
+ */
+export type EmailDeliveryResult = {
+  sent: boolean;
+  reason?: 'not_configured' | 'provider_error' | 'network_error';
+};
+
+export function isEmailDeliveryConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.EMAIL_FROM?.trim());
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function sendEmail(input: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<EmailDeliveryResult> {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.EMAIL_FROM?.trim();
+  if (!apiKey || !from) return { sent: false, reason: 'not_configured' };
+
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [input.to],
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+      }),
+    });
+
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300);
+      console.error(`Email provider rejected the request (${response.status}): ${detail}`);
+      return { sent: false, reason: 'provider_error' };
+    }
+    return { sent: true };
+  } catch (err) {
+    console.error('Email delivery failed:', err);
+    return { sent: false, reason: 'network_error' };
+  }
+}
+
+export async function sendVerificationEmail(input: {
+  to: string;
+  fullName: string;
+  code: string;
+  isResend?: boolean;
+}): Promise<EmailDeliveryResult> {
+  const appUrl = (process.env.APP_URL?.trim() || 'http://localhost:3000').replace(/\/+$/, '');
+  const verifyUrl = `${appUrl}/verify-email`;
+  const safeName = escapeHtml(input.fullName || 'there');
+  const safeCode = escapeHtml(input.code);
+
+  const heading = input.isResend ? 'Your new verification code' : 'Verify your email address';
+
+  const html = `<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#f5f3ff;font-family:'DM Sans',Arial,sans-serif;color:#171717;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e5e5e5;border-radius:14px;">
+      <tr>
+        <td style="padding:28px 28px 8px;">
+          <p style="margin:0;font-size:18px;font-weight:700;color:#6d28d9;">FreelanceHub</p>
+          <h1 style="margin:14px 0 0;font-size:20px;line-height:1.3;">${heading}</h1>
+          <p style="margin:10px 0 0;font-size:14px;line-height:1.6;color:#404040;">
+            Hi ${safeName}, use the code below to confirm your email address. Every workspace action stays locked until this step is complete.
+          </p>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px;">
+          <div style="font-family:'JetBrains Mono',Consolas,monospace;font-size:22px;letter-spacing:2px;font-weight:600;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:10px;padding:14px 16px;text-align:center;word-break:break-all;">
+            ${safeCode}
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:0 28px 8px;">
+          <p style="margin:0;font-size:13px;line-height:1.6;color:#525252;">
+            Open <a href="${verifyUrl}" style="color:#6d28d9;font-weight:600;">${verifyUrl}</a> and paste the code. If you did not create a FreelanceHub account, you can safely ignore this email.
+          </p>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px 28px;">
+          <p style="margin:0;font-size:11px;color:#a3a3a3;">This is an automated message from FreelanceHub.</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  const text = `FreelanceHub — ${heading}\n\nHi ${input.fullName || 'there'},\n\nYour verification code:\n${input.code}\n\nVerify at ${verifyUrl}\n\nIf you did not create this account, ignore this email.`;
+
+  return sendEmail({
+    to: input.to,
+    subject: input.isResend ? 'Your new FreelanceHub verification code' : 'Verify your FreelanceHub email',
+    html,
+    text,
+  });
+}

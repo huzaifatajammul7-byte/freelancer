@@ -1,0 +1,8 @@
+{
+  "name": "FreelanceHub",
+  "description": "A merit-based freelancing marketplace evaluating talent on verified skills, assessments, portfolios, and completed projects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

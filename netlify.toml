@@ -1,0 +1,11 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+# React Router client-side routing fallback for direct URL access and refreshes.
+# Note: When deploying the static frontend to Netlify, deploy server.ts to Render/Railway
+# and set VITE_API_BASE_URL in Netlify environment variables to point to your backend URL.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
