@@ -295,6 +295,8 @@ export interface DatabaseSnapshot {
   notifications: Notification[];
   reports: Report[];
   auditLogs: AuditLog[];
+  /** Ids of rows deleted on purpose, so a snapshot merge never resurrects them. */
+  deletions?: string[];
   adminCredential: {
     passwordHash: string;
     claimedAt: string;

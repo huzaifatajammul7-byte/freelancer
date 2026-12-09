@@ -94,13 +94,23 @@ function sameRecord(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function recordId(item: unknown): string | undefined {
+  if (item && typeof item === 'object') {
+    const id = (item as { id?: unknown }).id;
+    if (typeof id === 'string' && id) return id;
+  }
+  return undefined;
+}
+
 /**
  * Three-way merge of one collection: `base` is the snapshot this instance last read from the
  * store, `local` holds this instance's changes, `remote` is what is committed right now.
- * A record that only one side added survives, so a saved user can never be erased by another
- * instance writing its older snapshot over it.
+ *
+ * Rows are only ever dropped through an explicit tombstone, never because one side happened
+ * to be holding an older snapshot, so a saved user cannot be erased by another instance.
+ * When both sides changed the same row, this instance's version wins.
  */
-function mergeCollection<T>(base: T[], local: T[], remote: T[]): T[] {
+function mergeCollection<T>(base: T[], local: T[], remote: T[], deleted: Set<string>): T[] {
   const baseMap = new Map(base.map((item) => [recordKey(item), item]));
   const localMap = new Map(local.map((item) => [recordKey(item), item]));
   const remoteMap = new Map(remote.map((item) => [recordKey(item), item]));
@@ -109,46 +119,53 @@ function mergeCollection<T>(base: T[], local: T[], remote: T[]): T[] {
     const b = baseMap.get(key);
     const l = localMap.get(key);
     const r = remoteMap.get(key);
-    const localChanged = !sameRecord(l, b);
-    const remoteChanged = !sameRecord(r, b);
 
-    if (localChanged && !remoteChanged) return l;
-    if (!localChanged && remoteChanged) return r;
-    if (localChanged && remoteChanged) return l ?? r;
-    return l;
+    if (l === undefined) return r;
+    if (r === undefined) return l;
+    return sameRecord(l, b) ? r : l;
   };
 
   const merged: T[] = [];
   const seen = new Set<string>();
+  const push = (value: T | undefined) => {
+    if (value === undefined) return;
+    const id = recordId(value);
+    if (id !== undefined && deleted.has(id)) return;
+    merged.push(value);
+  };
+
   for (const key of remoteMap.keys()) {
-    const value = resolve(key);
-    if (value !== undefined) {
-      merged.push(value);
-      seen.add(key);
-    }
+    push(resolve(key));
+    seen.add(key);
   }
   for (const key of localMap.keys()) {
     if (seen.has(key)) continue;
-    const value = resolve(key);
-    if (value !== undefined) merged.push(value);
+    push(resolve(key));
   }
   return merged;
 }
 
-function mergeSnapshots(
+export function mergeSnapshots(
   base: DatabaseSnapshot,
   local: DatabaseSnapshot,
   remote: DatabaseSnapshot
 ): DatabaseSnapshot {
   const merged = { ...remote };
+  const deleted = new Set<string>([
+    ...(base.deletions ?? []),
+    ...(local.deletions ?? []),
+    ...(remote.deletions ?? []),
+  ]);
   const target = merged as unknown as Record<CollectionKey, unknown[]>;
   for (const key of SNAPSHOT_COLLECTIONS) {
     target[key] = mergeCollection(
       (base[key] ?? []) as unknown[],
       (local[key] ?? []) as unknown[],
-      (remote[key] ?? []) as unknown[]
+      (remote[key] ?? []) as unknown[],
+      deleted
     );
   }
+  merged.deletions = [...deleted];
   merged.adminCredential = sameRecord(local.adminCredential, base.adminCredential)
     ? remote.adminCredential
     : local.adminCredential;
@@ -326,6 +343,7 @@ function createSeedData(): DatabaseSnapshot {
     notifications: [],
     reports: [],
     auditLogs: [],
+    deletions: [],
     adminCredential: null,
   };
 }
@@ -465,6 +483,7 @@ class DatabaseManager {
         : fallback.notifications,
       reports: Array.isArray(raw.reports) ? raw.reports : fallback.reports,
       auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : fallback.auditLogs,
+      deletions: Array.isArray(raw.deletions) ? raw.deletions : fallback.deletions,
       adminCredential:
         raw.adminCredential !== undefined ? raw.adminCredential : fallback.adminCredential,
     };
@@ -668,7 +687,9 @@ class DatabaseManager {
     try {
       const existing = await this.readSnapshotFromBlob();
       if (existing) {
-        this.data = existing;
+        // Merge rather than replace: another request on this instance may be holding rows
+        // that are not committed yet, and dropping them here is how they used to vanish.
+        this.data = mergeSnapshots(this.lastSyncedSnapshot ?? existing, this.data, existing);
         this.lastSyncedSnapshot = cloneSnapshot(existing);
       }
     } catch (err) {
@@ -754,6 +775,12 @@ class DatabaseManager {
       mimeType: blob.blob.contentType || 'application/octet-stream',
       data: bytes,
     };
+  }
+
+  /** Records an intentional delete so merging snapshots can never bring the row back. */
+  recordDeletion(id: string): void {
+    const deletions = this.data.deletions ?? (this.data.deletions = []);
+    if (!deletions.includes(id)) deletions.push(id);
   }
 
   newId(prefix: string): string {

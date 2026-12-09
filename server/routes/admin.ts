@@ -220,6 +220,7 @@ router.delete('/assessments/:id', (req: AuthenticatedRequest, res) => {
     return;
   }
   const removed = db.state.assessments.splice(idx, 1)[0];
+  db.recordDeletion(removed.id);
   db.addAuditLog(req.auth!.userId, req.auth!.email, 'ASSESSMENT_QUESTION_DELETED', 'assessment', removed.id, `Removed ${removed.skill} question`);
   db.persist();
   res.json({ message: 'Assessment question deleted.' });

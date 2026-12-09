@@ -259,7 +259,8 @@ router.delete('/portfolio/:id', requireAuth, requireRole('freelancer'), (req: Au
     res.status(404).json({ error: 'Portfolio item not found.' });
     return;
   }
-  db.state.portfolio.splice(idx, 1);
+  const [removed] = db.state.portfolio.splice(idx, 1);
+  if (removed) db.recordDeletion(removed.id);
   db.persist();
   res.json({ message: 'Portfolio item deleted.' });
 });
