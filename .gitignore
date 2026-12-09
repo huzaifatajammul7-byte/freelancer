@@ -11,3 +11,9 @@ coverage/
 
 .vercel
 .env*
+
+# Vercel CLI output (vercel env pull) - contains a live OIDC token
+production
+
+# Throwaway MongoDB diagnostics
+test-mongo-*
