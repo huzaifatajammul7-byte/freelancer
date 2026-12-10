@@ -252,6 +252,150 @@ router.post('/projects', requireAuth, requireRole('client'), (req: Authenticated
   });
 });
 
+router.patch('/projects/:id', requireAuth, requireRole('client'), (req: AuthenticatedRequest, res) => {
+  const project = db.state.projects.find((p) => p.id === req.params.id);
+  if (!project) {
+    res.status(404).json({ error: 'Project not found.' });
+    return;
+  }
+  if (project.clientId !== req.auth!.userId) {
+    res.status(403).json({ error: 'Only the project owner can edit this project.' });
+    return;
+  }
+  if (project.status === 'awarded' || project.status === 'completed') {
+    res.status(400).json({ error: 'An awarded or completed project can no longer be edited.' });
+    return;
+  }
+
+  const title = assertPlainString(req.body?.title, 160);
+  const description = assertPlainString(req.body?.description, 4000);
+  const budgetMin = Number(req.body?.budgetMin);
+  const budgetMax = Number(req.body?.budgetMax);
+  const deadline = assertPlainString(req.body?.deadline, 32);
+  const requiredSkills = Array.isArray(req.body?.requiredSkills)
+    ? req.body.requiredSkills
+        .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+        .map((s: string) => s.trim().slice(0, 48))
+        .slice(0, 12)
+    : [];
+  const deliverables = Array.isArray(req.body?.deliverables)
+    ? req.body.deliverables
+        .filter((d: unknown): d is string => typeof d === 'string' && d.trim().length > 0)
+        .map((d: string) => d.trim().slice(0, 200))
+        .slice(0, 12)
+    : [];
+
+  if (title.length < 5) {
+    res.status(400).json({ error: 'Project title must be at least 5 characters.' });
+    return;
+  }
+  if (description.length < 30) {
+    res.status(400).json({ error: 'Project description must be at least 30 characters.' });
+    return;
+  }
+  if (requiredSkills.length === 0) {
+    res.status(400).json({ error: 'Select at least one required skill.' });
+    return;
+  }
+  if (!Number.isFinite(budgetMin) || !Number.isFinite(budgetMax) || budgetMin < 50 || budgetMax < budgetMin) {
+    res.status(400).json({ error: 'Please specify a valid budget range (minimum $50).' });
+    return;
+  }
+  if (!deadline) {
+    res.status(400).json({ error: 'Please provide a target deadline.' });
+    return;
+  }
+
+  project.title = title;
+  project.description = description;
+  project.requiredSkills = requiredSkills;
+  project.budgetMin = Math.round(budgetMin);
+  project.budgetMax = Math.round(budgetMax);
+  project.deadline = deadline;
+  if (deliverables.length > 0) project.deliverables = deliverables;
+  project.status = 'pending_approval';
+  delete project.rejectionReason;
+
+  db.addNotification(
+    project.clientId,
+    'project',
+    'Project updated and resubmitted',
+    `"${project.title}" was updated and is waiting for admin approval again.`,
+    `/projects/${project.id}`
+  );
+  db.addAuditLog(
+    req.auth!.userId,
+    req.auth!.email,
+    'PROJECT_UPDATED',
+    'project',
+    project.id,
+    `Updated "${project.title}" and resubmitted for approval`
+  );
+  db.persist();
+
+  res.json({
+    project,
+    message: 'Project updated and sent for admin approval again.',
+  });
+});
+
+router.delete('/projects/:id', requireAuth, requireRole('client'), (req: AuthenticatedRequest, res) => {
+  const project = db.state.projects.find((p) => p.id === req.params.id);
+  if (!project) {
+    res.status(404).json({ error: 'Project not found.' });
+    return;
+  }
+  if (project.clientId !== req.auth!.userId) {
+    res.status(403).json({ error: 'Only the project owner can delete this project.' });
+    return;
+  }
+  if (project.status === 'awarded' || project.status === 'completed') {
+    res.status(400).json({ error: 'An awarded or completed project can no longer be deleted.' });
+    return;
+  }
+
+  const projectProposals = db.state.proposals.filter((pr) => pr.projectId === project.id);
+  const proposerIds = projectProposals.map((pr) => pr.freelancerId);
+
+  for (let i = db.state.proposals.length - 1; i >= 0; i -= 1) {
+    if (db.state.proposals[i].projectId === project.id) {
+      const [removed] = db.state.proposals.splice(i, 1);
+      db.recordDeletion(removed.id);
+    }
+  }
+  for (let i = db.state.reviews.length - 1; i >= 0; i -= 1) {
+    if (db.state.reviews[i].projectId === project.id) {
+      const [removed] = db.state.reviews.splice(i, 1);
+      db.recordDeletion(removed.id);
+    }
+  }
+
+  const idx = db.state.projects.findIndex((p) => p.id === project.id);
+  if (idx >= 0) db.state.projects.splice(idx, 1);
+  db.recordDeletion(project.id);
+
+  proposerIds.forEach((freelancerId) => {
+    db.addNotification(
+      freelancerId,
+      'project',
+      'Project removed',
+      `"${project.title}" was removed by the client. Your proposal for it was closed.`,
+      '/projects'
+    );
+  });
+  db.addAuditLog(
+    req.auth!.userId,
+    req.auth!.email,
+    'PROJECT_DELETED',
+    'project',
+    project.id,
+    `Deleted "${project.title}"`
+  );
+  db.persist();
+
+  res.json({ message: 'Project deleted.' });
+});
+
 router.post(
   '/projects/:id/proposals',
   requireAuth,

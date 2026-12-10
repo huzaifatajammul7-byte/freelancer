@@ -61,31 +61,49 @@ router.post('/projects/:id/review', (req: AuthenticatedRequest, res) => {
   const decision = req.body?.decision;
   const reason = assertPlainString(req.body?.reason, 500);
 
-  if (decision !== 'approved' && decision !== 'rejected') {
-    res.status(400).json({ error: 'Decision must be "approved" or "rejected".' });
+  if (decision !== 'approved' && decision !== 'rejected' && decision !== 'unapproved') {
+    res.status(400).json({ error: 'Decision must be "approved", "unapproved" or "rejected".' });
     return;
   }
 
-  project.status = decision;
-  if (decision === 'rejected') {
-    project.rejectionReason = reason || 'Does not meet marketplace project guidelines.';
-  } else {
-    delete project.rejectionReason;
+  if (project.status === 'awarded' || project.status === 'completed') {
+    res.status(400).json({ error: 'An awarded or completed project can no longer be moderated.' });
+    return;
   }
 
-  db.addNotification(
-    project.clientId,
-    'project',
-    decision === 'approved' ? 'Project approved and live' : 'Project requires changes',
+  if (decision === 'approved') {
+    project.status = 'approved';
+    delete project.rejectionReason;
+  } else if (decision === 'unapproved') {
+    project.status = 'pending_approval';
+    delete project.rejectionReason;
+  } else {
+    project.status = 'rejected';
+    project.rejectionReason = reason || 'Does not meet marketplace project guidelines.';
+  }
+
+  const title =
+    decision === 'approved'
+      ? 'Project approved and live'
+      : decision === 'unapproved'
+        ? 'Project taken offline'
+        : 'Project requires changes';
+  const message =
     decision === 'approved'
       ? `"${project.title}" has been approved and is now visible to freelancers.`
-      : `"${project.title}" was not approved: ${project.rejectionReason}`,
-    `/projects/${project.id}`
-  );
+      : decision === 'unapproved'
+        ? `"${project.title}" was taken off the marketplace by an administrator and is back in review.`
+        : `"${project.title}" was not approved: ${project.rejectionReason}`;
+
+  db.addNotification(project.clientId, 'project', title, message, `/projects/${project.id}`);
   db.addAuditLog(
     req.auth!.userId,
     req.auth!.email,
-    decision === 'approved' ? 'PROJECT_APPROVED' : 'PROJECT_REJECTED',
+    decision === 'approved'
+      ? 'PROJECT_APPROVED'
+      : decision === 'unapproved'
+        ? 'PROJECT_UNAPPROVED'
+        : 'PROJECT_REJECTED',
     'project',
     project.id,
     `${decision} project "${project.title}"`

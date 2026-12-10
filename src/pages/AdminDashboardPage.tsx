@@ -167,7 +167,10 @@ export function AdminDashboardPage() {
     );
   }
 
-  const handleProjectDecision = async (projectId: string, decision: 'approved' | 'rejected') => {
+  const handleProjectDecision = async (
+    projectId: string,
+    decision: 'approved' | 'rejected' | 'unapproved'
+  ) => {
     if (!token) return;
     const reason = decision === 'rejected' ? 'Scope or budget clarity insufficient.' : undefined;
     await apiFetch(`/api/admin/projects/${projectId}/review`, {
@@ -175,7 +178,9 @@ export function AdminDashboardPage() {
       token,
       body: { decision, reason },
     });
-    setActionNotice(`Project ${decision}.`);
+    setActionNotice(
+      decision === 'unapproved' ? 'Project taken off the marketplace.' : `Project ${decision}.`
+    );
     await loadAdminOverview();
   };
 
@@ -358,9 +363,35 @@ export function AdminDashboardPage() {
                           Reject
                         </button>
                       </>
+                    ) : p.status === 'approved' ? (
+                      <>
+                        <span className="text-xs font-semibold text-neutral-500 whitespace-nowrap">
+                          Live on marketplace
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleProjectDecision(p.id, 'unapproved')}
+                          className="fh-btn px-3.5 py-2 text-xs font-semibold text-amber-800 border border-amber-300 rounded-lg hover:bg-amber-50"
+                        >
+                          Unapprove
+                        </button>
+                      </>
+                    ) : p.status === 'rejected' ? (
+                      <>
+                        <span className="text-xs font-semibold text-neutral-500 whitespace-nowrap">
+                          Decision recorded
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleProjectDecision(p.id, 'approved')}
+                          className="fh-btn px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800"
+                        >
+                          Approve
+                        </button>
+                      </>
                     ) : (
                       <span className="text-xs font-semibold text-neutral-500">
-                        {p.status === 'approved' ? 'Live on marketplace' : 'Decision recorded'}
+                        Decision recorded
                       </span>
                     )}
                   </div>

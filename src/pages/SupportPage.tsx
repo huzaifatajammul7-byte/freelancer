@@ -57,6 +57,12 @@ export function SupportPage() {
     }
   };
 
+  const whatsappUrl = `https://wa.me/923258110049?text=${encodeURIComponent(
+    [subject && `Subject: ${subject}`, details && `Details: ${details}`]
+      .filter(Boolean)
+      .join('\n') || 'Hi, I need help with FreelanceHub.'
+  )}`;
+
   return (
     <PublicLayout>
       <div className="max-w-5xl mx-auto px-6 py-12 grid grid-cols-1 lg:grid-cols-12 gap-10">
@@ -67,6 +73,21 @@ export function SupportPage() {
             <p className="mt-2 text-sm text-neutral-600 leading-relaxed">
               Review marketplace guidelines or submit a support inquiry, verification request, or safety report directly to our moderation team.
             </p>
+          </div>
+
+          <div className="p-5 bg-white border border-emerald-200 rounded-xl">
+            <h2 className="font-display text-sm font-bold text-neutral-900">Need a fast reply?</h2>
+            <p className="text-xs text-neutral-600 mt-1.5 leading-relaxed">
+              Message us directly on WhatsApp. Your message goes straight to our team and we reply there.
+            </p>
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="fh-btn mt-3 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#25D366] rounded-lg hover:bg-[#1EBE57]"
+            >
+              Chat on WhatsApp
+            </a>
           </div>
 
           <div className="space-y-4">

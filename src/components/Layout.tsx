@@ -22,11 +22,33 @@ import {
   ChevronDown,
   Linkedin,
   Github,
+  Facebook,
+  MessageCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { InstallAppButton } from './InstallAppButton';
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+
+// Owner contact links. The WhatsApp number is in international format (no leading 0).
+const WHATSAPP_URL =
+  'https://wa.me/923258110049?text=Hi%20Huzaifa%2C%20I%20want%20to%20talk%20about%20FreelanceHub.';
+const FACEBOOK_URL = 'https://www.facebook.com/share/1A4jmoGXe6/';
+
+function WhatsAppChatButton() {
+  return (
+    <a
+      href={WHATSAPP_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Chat with us on WhatsApp"
+      className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 h-12 rounded-full bg-[#25D366] text-white text-sm font-semibold shadow-lg hover:bg-[#1EBE57] transition-colors"
+    >
+      <MessageCircle className="w-5 h-5" aria-hidden="true" />
+      <span className="hidden sm:inline">WhatsApp</span>
+    </a>
+  );
+}
 
 export function PublicLayout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
@@ -466,22 +488,22 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 <Github className="w-5 h-5" aria-hidden="true" />
               </a>
               <a
-                href="https://github.com/ayeshasultan1007-web"
+                href="https://wa.me/923258110049?text=Hi%20Huzaifa%2C%20I%20want%20to%20talk%20about%20FreelanceHub."
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="Ayesha Sultan on GitHub"
-                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+                aria-label="Message Huzaifa Tajammul on WhatsApp"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#25D366] hover:border-[#25D366] transition-colors"
               >
-                <Github className="w-5 h-5" aria-hidden="true" />
+                <MessageCircle className="w-5 h-5" aria-hidden="true" />
               </a>
               <a
-                href="https://www.linkedin.com/in/ayesha-sultan-11aa86440"
+                href={FACEBOOK_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label="Ayesha Sultan on LinkedIn"
-                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#0A66C2] hover:border-[#0A66C2] transition-colors"
+                aria-label="Huzaifa Tajammul on Facebook"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-neutral-300 text-neutral-600 hover:text-white hover:bg-[#1877F2] hover:border-[#1877F2] transition-colors"
               >
-                <Linkedin className="w-5 h-5" aria-hidden="true" />
+                <Facebook className="w-5 h-5" aria-hidden="true" />
               </a>
             </div>
           </div>
@@ -519,6 +541,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </footer>
+      <WhatsAppChatButton />
     </div>
   );
 }
@@ -709,6 +732,7 @@ export function WorkspaceLayout({ title, breadcrumb, action, children }: Workspa
           </motion.div>
         </main>
       </div>
+      <WhatsAppChatButton />
     </div>
   );
 }
